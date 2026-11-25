@@ -1,0 +1,53 @@
+{
+  "prefix": "demo",
+  "duration_ms": 1800,
+  "drain_ms": 8000,
+  "clients": [
+    {
+      "name": "desk",
+      "tenant": "studio",
+      "interval_ms": 20,
+      "inflight": 4,
+      "work": [
+        {
+          "class": "interactive",
+          "units": 2,
+          "effort": 256,
+          "seed": 66
+        },
+        {
+          "class": "interactive",
+          "units": 1,
+          "effort": 128,
+          "seed": 67
+        },
+        {
+          "class": "render",
+          "units": 48,
+          "effort": 4096,
+          "seed": 50
+        }
+      ]
+    },
+    {
+      "name": "backfill",
+      "tenant": "archive",
+      "interval_ms": 80,
+      "inflight": 3,
+      "work": [
+        {
+          "class": "scan",
+          "units": 72,
+          "effort": 2048,
+          "seed": 73
+        },
+        {
+          "class": "render",
+          "units": 16,
+          "effort": 8192,
+          "seed": 74
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+var/
+.git/
+__pycache__/
+.author-probes/
+.verification-source.sha256
+checksums.log
