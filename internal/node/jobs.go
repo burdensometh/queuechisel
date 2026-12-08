@@ -38,7 +38,7 @@ func (n *Node) List(tenant string, class policy.Class, state queue.State, after 
 	return n.queue.List(tenant, class, state, after, limit)
 }
 
-func (n *Node) OpenArtifact(key queue.Key) (*os.File, artifact.Recorded, error) {
+func (n *Node) OpenArtifact(key queue.Key) (*artifact.Handle, artifact.Recorded, error) {
 	job, err := n.queue.Job(key)
 	if err != nil {
 		return nil, artifact.Recorded{}, err

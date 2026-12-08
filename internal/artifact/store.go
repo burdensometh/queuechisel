@@ -33,6 +33,15 @@ type Usage struct {
 	InputBytes int64 `json:"input_bytes"`
 }
 
+// retained tracks a published artifact for as long as its file exists on
+// disk. A retired artifact is no longer openable, but its bytes stay charged
+// against the quota until the last reader closes its file.
+type retained struct {
+	record  Recorded
+	readers int
+	retired bool
+}
+
 type Store struct {
 	mu        sync.Mutex
 	dir       string
@@ -41,7 +50,7 @@ type Store struct {
 	reserved  int64
 	bytes     int64
 	pending   map[uint64]*Stage
-	published map[uint64]Recorded
+	published map[uint64]*retained
 	closed    bool
 }
 
@@ -62,7 +71,7 @@ func New(parent string, quota int64) (*Store, error) {
 	}
 	return &Store{
 		dir: path, input: input, quota: quota,
-		pending: make(map[uint64]*Stage), published: make(map[uint64]Recorded),
+		pending: make(map[uint64]*Stage), published: make(map[uint64]*retained),
 	}, nil
 }
 
@@ -91,7 +100,10 @@ func (s *Store) Begin(serial uint64, spec work.Spec) (*Stage, error) {
 	if s.closed {
 		return nil, os.ErrClosed
 	}
-	if s.pending[serial] != nil || s.published[serial].Size != 0 {
+	if s.pending[serial] != nil {
+		return nil, errors.New("artifact serial already in use")
+	}
+	if _, ok := s.published[serial]; ok {
 		return nil, errors.New("artifact serial already in use")
 	}
 	if size > s.quota-s.bytes-s.reserved {
@@ -125,7 +137,7 @@ func (s *Store) publish(stage *Stage) (Recorded, error) {
 	delete(s.pending, stage.serial)
 	s.reserved -= stage.capacity
 	s.bytes += stage.record.Size
-	s.published[stage.serial] = stage.record
+	s.published[stage.serial] = &retained{record: stage.record}
 	return stage.record, nil
 }
 
@@ -143,29 +155,38 @@ func (s *Store) discard(stage *Stage) error {
 	return nil
 }
 
+// Drop retires a published artifact so it can no longer be opened. The file
+// and its quota charge are released only once no reader still holds it open.
 func (s *Store) Drop(serial uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	meta, ok := s.published[serial]
+	item, ok := s.published[serial]
 	if !ok {
 		return nil
 	}
+	item.retired = true
+	if item.readers > 0 {
+		return nil
+	}
+	return s.removePublished(serial, item)
+}
+
+func (s *Store) removePublished(serial uint64, item *retained) error {
 	if err := os.Remove(s.finalPath(serial)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	delete(s.published, serial)
-	s.bytes -= meta.Size
+	s.bytes -= item.record.Size
 	return nil
 }
-
-func (s *Store) Open(serial uint64) (*os.File, Recorded, error) {
+func (s *Store) Open(serial uint64) (*Handle, Recorded, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return nil, Recorded{}, os.ErrClosed
 	}
-	meta, ok := s.published[serial]
-	if !ok {
+	item, ok := s.published[serial]
+	if !ok || item.retired {
 		return nil, Recorded{}, ErrMissing
 	}
 	file, err := os.Open(s.finalPath(serial))
@@ -176,11 +197,45 @@ func (s *Store) Open(serial uint64) (*os.File, Recorded, error) {
 	if err != nil {
 		return nil, Recorded{}, errors.Join(err, file.Close())
 	}
-	if !info.Mode().IsRegular() || info.Size() != meta.Size {
-		err := fmt.Errorf("published artifact size changed: expected %d bytes, found %d", meta.Size, info.Size())
+	if !info.Mode().IsRegular() || info.Size() != item.record.Size {
+		err := fmt.Errorf("published artifact size changed: expected %d bytes, found %d", item.record.Size, info.Size())
 		return nil, Recorded{}, errors.Join(err, file.Close())
 	}
-	return file, meta, nil
+	item.readers++
+	return &Handle{File: file, close: func() { s.releaseReader(serial, item) }}, item.record, nil
+}
+
+// releaseReader drops one reader reference; when the artifact was retired and
+// this was the last reader, the file and its charge are released immediately.
+func (s *Store) releaseReader(serial uint64, item *retained) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if item.readers > 0 {
+		item.readers--
+	}
+	if item.retired && item.readers == 0 {
+		if current, ok := s.published[serial]; ok && current == item {
+			_ = s.removePublished(serial, item)
+		}
+	}
+}
+
+// Handle is an open published artifact. It supports the *os.File operations
+// while keeping the store's reader count so a retired artifact is not erased
+// underneath an in-progress download.
+type Handle struct {
+	*os.File
+	close func()
+	once  sync.Once
+}
+
+func (h *Handle) Close() error {
+	var err error
+	h.once.Do(func() {
+		err = h.File.Close()
+		h.close()
+	})
+	return err
 }
 
 func (s *Store) Usage() Usage {

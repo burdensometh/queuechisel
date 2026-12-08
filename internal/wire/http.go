@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 
@@ -44,7 +43,7 @@ type AdminAPI interface {
 	Process() observe.Process
 	Events(uint64, int, string) observe.Events
 	Job(queue.Key) (queue.Job, error)
-	OpenArtifact(queue.Key) (*os.File, artifact.Recorded, error)
+	OpenArtifact(queue.Key) (*artifact.Handle, artifact.Recorded, error)
 }
 
 type admin struct {
