@@ -62,7 +62,9 @@ func (s *Scheduler) Finish(lease Lease, runError error, publish Publish) (Transi
 }
 
 func (s *Scheduler) release(item *entry) {
-	t := s.tenants[item.job.Tenant]
+	// Counters live on the entry's own generation. Using the tenant name here
+	// would decrement the replacement generation after an online swap.
+	t := item.gen.t
 	l := t.lanes[item.job.Spec.Class]
 	delete(s.active, item.job.Serial)
 	item.stop()
@@ -86,7 +88,7 @@ func (s *Scheduler) trim() []Job {
 	for s.terminal.Len() > s.cfg.Retained {
 		head := s.terminal.Front()
 		old := head.Value.(*entry)
-		delete(s.records, old.job.Key)
+		delete(s.records, old.gen.recordKey(old.job.ID))
 		s.terminal.Remove(head)
 		if old.job.Artifact != nil {
 			evicted = append(evicted, copyJob(old.job))
@@ -95,16 +97,28 @@ func (s *Scheduler) trim() []Job {
 	return evicted
 }
 
+// Cancel is the legacy Key-based cancel against the active generation.
 func (s *Scheduler) Cancel(key Key) (Transition, error) {
+	return s.CancelScope(Scope{Tenant: key.Tenant}, key.ID)
+}
+
+// CancelScope cancels a job inside the connection's bound generation. Queued
+// jobs end immediately; running jobs enter canceling and hold their slot until
+// the executor returns.
+func (s *Scheduler) CancelScope(scope Scope, id string) (Transition, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	item := s.records[key]
+	g, err := s.generationForScope(scope)
+	if err != nil {
+		return Transition{}, err
+	}
+	item := s.records[g.recordKey(id)]
 	if item == nil {
 		return Transition{}, &Failure{Code: "job_missing", Detail: "job is unknown or its receipt expired"}
 	}
 	switch item.job.State {
 	case Queued:
-		t := s.tenants[key.Tenant]
+		t := g.t
 		s.remove(t, t.lanes[item.job.Spec.Class], item)
 		result := s.finish(item, Canceled)
 		s.notify()
@@ -128,12 +142,15 @@ func (s *Scheduler) Drain() []Transition {
 	}
 	s.draining = true
 	var canceled []Transition
-	for _, name := range s.names {
-		t := s.tenants[name]
-		for _, l := range t.lanes {
-			for head := l.waiting.Front(); head != nil; head = l.waiting.Front() {
+	// Every generation, active and retired, gives up its queued work. Running
+	// leases below are signaled through their contexts and finish normally.
+	for _, gid := range s.genOrder {
+		g := s.gens[gid]
+		for _, l := range g.t.lanes {
+			for l.waiting.Front() != nil {
+				head := l.waiting.Front()
 				item := head.Value.(*entry)
-				s.remove(t, l, item)
+				s.remove(g.t, l, item)
 				canceled = append(canceled, s.finish(item, Canceled))
 			}
 		}

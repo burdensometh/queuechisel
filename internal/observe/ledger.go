@@ -109,7 +109,8 @@ func (l *Ledger) Job(kind string, at time.Time, job queue.Job) {
 	l.events.append(Event{
 		Kind: kind, Time: at, Tenant: job.Tenant, Class: job.Spec.Class,
 		Serial: job.Serial, JobID: job.ID, LeaseRevision: job.LeaseRevision, State: job.State,
-		Units: job.Progress.Units,
+		Generation: job.Generation,
+		Units:      job.Progress.Units,
 	})
 }
 

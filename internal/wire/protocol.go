@@ -50,11 +50,12 @@ type Fault struct {
 }
 
 type Hello struct {
-	Session  uint64 `json:"session"`
-	Tenant   string `json:"tenant"`
-	Instance string `json:"instance"`
-	PID      int    `json:"pid"`
-	Revision uint64 `json:"revision"`
+	Session    uint64 `json:"session"`
+	Tenant     string `json:"tenant"`
+	Generation uint64 `json:"generation,omitempty"`
+	Instance   string `json:"instance"`
+	PID        int    `json:"pid"`
+	Revision   uint64 `json:"revision"`
 }
 
 type Pong struct {
@@ -66,17 +67,17 @@ type Pong struct {
 type JobAPI interface {
 	Hello(uint64, string) (Hello, error)
 	Pong(uint64) Pong
-	Submit(queue.Key, work.Spec) (queue.Receipt, error)
-	Job(queue.Key) (queue.Job, error)
-	Cancel(queue.Key) (queue.Job, error)
-	List(string, policy.Class, queue.State, uint64, int) queue.Page
-	Await(context.Context, queue.Key) (queue.Job, error)
+	Submit(queue.Scope, string, work.Spec) (queue.Receipt, error)
+	Job(queue.Scope, string) (queue.Job, error)
+	Cancel(queue.Scope, string) (queue.Job, error)
+	List(queue.Scope, policy.Class, queue.State, uint64, int) queue.Page
+	Await(context.Context, queue.Scope, string) (queue.Job, error)
 }
 
 type SessionLog interface {
 	Open(time.Time, uint64)
 	Refuse(time.Time)
-	Bind(time.Time, uint64, string)
+	Bind(time.Time, uint64, string, uint64)
 	Close(time.Time, uint64, string)
 	Request(time.Time, uint64, time.Duration, int, int, bool)
 }

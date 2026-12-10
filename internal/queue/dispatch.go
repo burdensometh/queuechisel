@@ -2,6 +2,8 @@ package queue
 
 import (
 	"context"
+	"sort"
+
 	"queuechisel/internal/policy"
 )
 
@@ -9,6 +11,7 @@ const strideScale int64 = 1024
 
 type choice struct {
 	name         string
+	gen          *Generation
 	tenant       *tenant
 	lane         *lane
 	item         *entry
@@ -44,33 +47,57 @@ func (s *Scheduler) Take(ctx context.Context, worker int) (Lease, bool) {
 	}
 }
 
+// pick selects the earliest weighted virtual finish across every generation.
+// Active generations use the live policy limits; retired generations use the
+// limits frozen at retirement. All of them draw from the same node-wide
+// parallel budget, so both generations' running slots count toward the cap.
 func (s *Scheduler) pick() choice {
 	var best choice
 	for _, name := range s.names {
-		t := s.tenants[name]
-		limits := s.cfg.Tenants[name]
-		if t.waiting == 0 || t.running >= limits.Active {
+		g := s.gens[s.current[name]]
+		if g == nil {
 			continue
 		}
-		next := s.pickLane(name, t)
-		if next.item == nil {
-			continue
+		best = s.consider(g, best)
+	}
+	retired := make([]uint64, 0)
+	for _, id := range s.genOrder {
+		if g := s.gens[id]; g != nil && g.Retired {
+			retired = append(retired, id)
 		}
-		next.name = name
-		next.tenant = t
-		next.tenantFinish = t.service + weightedCost(next.item.job.Spec.Cost(), limits.Weight)
-		if best.item == nil || earlier(next.tenantFinish, next.item, best.tenantFinish, best.item) {
-			best = next
-		}
+	}
+	sort.Slice(retired, func(i, j int) bool { return retired[i] < retired[j] })
+	for _, id := range retired {
+		best = s.consider(s.gens[id], best)
 	}
 	return best
 }
 
-func (s *Scheduler) pickLane(name string, t *tenant) choice {
+func (s *Scheduler) consider(g *Generation, best choice) choice {
+	t := g.t
+	limits := s.tenantLimits(g)
+	if t.waiting == 0 || t.running >= limits.Active {
+		return best
+	}
+	next := s.pickLane(g, t)
+	if next.item == nil {
+		return best
+	}
+	next.name = g.Tenant
+	next.gen = g
+	next.tenant = t
+	next.tenantFinish = t.service + weightedCost(next.item.job.Spec.Cost(), limits.Weight)
+	if best.item == nil || earlier(next.tenantFinish, next.item, best.tenantFinish, best.item) {
+		best = next
+	}
+	return best
+}
+
+func (s *Scheduler) pickLane(g *Generation, t *tenant) choice {
 	var best choice
 	for _, class := range policy.Classes() {
 		l := t.lanes[class]
-		limits := s.cfg.Lane(name, class)
+		limits := s.laneLimits(g, class)
 		head := l.waiting.Front()
 		if head == nil || l.running >= limits.Active {
 			continue
@@ -98,6 +125,7 @@ func (s *Scheduler) grant(ctx context.Context, worker int, best choice) Lease {
 	s.advanceFloors(best)
 	item := best.item
 	item.job.State = Running
+	item.job.Generation = best.gen.ID
 	item.job.Charge = item.job.Spec.Cost()
 	now := s.now()
 	item.job.Started = &now
@@ -108,14 +136,15 @@ func (s *Scheduler) grant(ctx context.Context, worker int, best choice) Lease {
 	s.active[item.job.Serial] = item
 	s.emit("started", now, item.job)
 	return Lease{
-		Key: item.job.Key, Serial: item.job.Serial, Worker: worker,
+		Key: item.job.Key, Generation: item.job.Generation, Serial: item.job.Serial, Worker: worker,
 		Spec: item.job.Spec, Revision: s.revision, Context: leaseCtx,
 	}
 }
 
 func (s *Scheduler) advanceFloors(best choice) {
 	tenantMin := best.tenantFinish
-	for _, t := range s.tenants {
+	for _, g := range s.gens {
+		t := g.t
 		if t.waiting != 0 {
 			tenantMin = min(tenantMin, t.service)
 		}

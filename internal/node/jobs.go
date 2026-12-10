@@ -13,16 +13,21 @@ import (
 	"queuechisel/internal/work"
 )
 
-func (n *Node) Submit(key queue.Key, spec work.Spec) (queue.Receipt, error) {
-	return n.queue.Submit(key, spec)
+func (n *Node) Submit(scope queue.Scope, id string, spec work.Spec) (queue.Receipt, error) {
+	return n.queue.SubmitScope(scope, id, spec)
 }
 
-func (n *Node) Job(key queue.Key) (queue.Job, error) {
-	return n.queue.Job(key)
+func (n *Node) Job(scope queue.Scope, id string) (queue.Job, error) {
+	return n.queue.JobScope(scope, id)
 }
 
-func (n *Node) Cancel(key queue.Key) (queue.Job, error) {
-	update, err := n.queue.Cancel(key)
+// JobAt serves the operations plane, optionally pinned to a tenant generation.
+func (n *Node) JobAt(key queue.Key, generation uint64) (queue.Job, error) {
+	return n.queue.JobAdmin(key, generation)
+}
+
+func (n *Node) Cancel(scope queue.Scope, id string) (queue.Job, error) {
+	update, err := n.queue.CancelScope(scope, id)
 	if err != nil {
 		return queue.Job{}, err
 	}
@@ -30,16 +35,16 @@ func (n *Node) Cancel(key queue.Key) (queue.Job, error) {
 	return update.Job, nil
 }
 
-func (n *Node) Await(ctx context.Context, key queue.Key) (queue.Job, error) {
-	return n.queue.Await(ctx, key)
+func (n *Node) Await(ctx context.Context, scope queue.Scope, id string) (queue.Job, error) {
+	return n.queue.AwaitScope(ctx, scope, id)
 }
 
-func (n *Node) List(tenant string, class policy.Class, state queue.State, after uint64, limit int) queue.Page {
-	return n.queue.List(tenant, class, state, after, limit)
+func (n *Node) List(scope queue.Scope, class policy.Class, state queue.State, after uint64, limit int) queue.Page {
+	return n.queue.ListScope(scope, class, state, after, limit)
 }
 
-func (n *Node) OpenArtifact(key queue.Key) (*os.File, artifact.Recorded, error) {
-	job, err := n.queue.Job(key)
+func (n *Node) OpenArtifact(key queue.Key, generation uint64) (*os.File, artifact.Recorded, error) {
+	job, err := n.queue.JobAdmin(key, generation)
 	if err != nil {
 		return nil, artifact.Recorded{}, err
 	}

@@ -71,6 +71,9 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, errors.Join(err, tcp.Close(), httpListener.Close(), store.Close())
 	}
+	scheduler.SetTenantSink(func(kind string, at time.Time, tenant string, generation uint64) {
+		ledger.Event(observe.Event{Kind: kind, Time: at, Tenant: tenant, Generation: generation})
+	})
 	var id [12]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, errors.Join(err, tcp.Close(), httpListener.Close(), store.Close())
@@ -159,11 +162,14 @@ func (n *Node) Health() wire.Health {
 }
 
 func (n *Node) Hello(id uint64, tenant string) (wire.Hello, error) {
-	revision, ok := n.queue.SessionRevision(tenant)
+	revision, generation, ok := n.queue.Hello(tenant)
 	if !ok {
 		return wire.Hello{}, &queue.Failure{Code: "unknown_tenant", Detail: "tenant cannot open a work session"}
 	}
-	return wire.Hello{Session: id, Tenant: tenant, Instance: n.instance, PID: n.pid, Revision: revision}, nil
+	return wire.Hello{
+		Session: id, Tenant: tenant, Generation: generation,
+		Instance: n.instance, PID: n.pid, Revision: revision,
+	}, nil
 }
 
 func (n *Node) Pong(id uint64) wire.Pong {

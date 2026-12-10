@@ -12,6 +12,7 @@ import (
 )
 
 type entry struct {
+	gen     *Generation
 	job     Job
 	element *list.Element
 	stop    context.CancelFunc
@@ -31,14 +32,20 @@ type tenant struct {
 	floor   int64
 }
 
+// TenantEvent observes a generation lifecycle change (retirement or re-add).
+type TenantEvent func(kind string, at time.Time, tenant string, generation uint64)
+
 type Scheduler struct {
 	mu       sync.Mutex
 	changed  chan struct{}
 	revision uint64
 	cfg      policy.Config
 	names    []string
-	tenants  map[string]*tenant
-	records  map[Key]*entry
+	gens     map[uint64]*Generation
+	genOrder []uint64
+	current  map[string]uint64
+	genSeq   uint64
+	records  map[GKey]*entry
 	active   map[uint64]*entry
 	terminal list.List
 	serial   uint64
@@ -48,6 +55,9 @@ type Scheduler struct {
 	draining bool
 	now      func() time.Time
 	record   func(string, time.Time, Job)
+
+	lastRetirements []Retirement
+	tenantEvent     TenantEvent
 }
 
 func New(cfg policy.Config, now func() time.Time, record func(string, time.Time, Job)) (*Scheduler, error) {
@@ -58,19 +68,31 @@ func New(cfg policy.Config, now func() time.Time, record func(string, time.Time,
 		now = time.Now
 	}
 	s := &Scheduler{
-		now: now, record: record,
+		now:      now,
+		record:   record,
 		changed:  make(chan struct{}),
 		revision: 1,
 		cfg:      cfg.Clone(),
 		names:    cfg.Names(),
-		tenants:  make(map[string]*tenant),
-		records:  make(map[Key]*entry),
+		gens:     make(map[uint64]*Generation),
+		current:  make(map[string]uint64),
+		records:  make(map[GKey]*entry),
 		active:   make(map[uint64]*entry),
 	}
 	for _, name := range s.names {
-		s.tenants[name] = newTenant(s.floor)
+		g := s.newGenerationLocked(name, s.cfg)
+		s.gens[g.ID] = g
+		s.genOrder = append(s.genOrder, g.ID)
+		s.current[name] = g.ID
 	}
 	return s, nil
+}
+
+// SetTenantSink installs a callback for tenant generation lifecycle events.
+func (s *Scheduler) SetTenantSink(sink TenantEvent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.tenantEvent = sink
 }
 
 func newTenant(floor int64) *tenant {
@@ -86,10 +108,26 @@ func (s *Scheduler) notify() {
 	s.changed = make(chan struct{})
 }
 
-func (s *Scheduler) SessionRevision(name string) (uint64, bool) {
+// Hello resolves the revision and the active generation a new work connection
+// binds to for the named tenant.
+func (s *Scheduler) Hello(name string) (revision uint64, generation uint64, ok bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.revision, s.tenants[name] != nil && !s.draining
+	if s.draining {
+		return s.revision, 0, false
+	}
+	gid, exists := s.current[name]
+	if !exists {
+		return s.revision, 0, false
+	}
+	return s.revision, gid, true
+}
+
+// SessionRevision keeps the legacy session check working for callers that only
+// need the revision and availability of a configured tenant.
+func (s *Scheduler) SessionRevision(name string) (uint64, bool) {
+	revision, _, ok := s.Hello(name)
+	return revision, ok
 }
 
 func (s *Scheduler) Version() uint64 {
@@ -115,60 +153,51 @@ func (s *Scheduler) Update(update policy.Update) (policy.Revision, []policy.Chan
 	}
 	changes := policy.Differences(s.cfg, update.Config)
 	next := update.Config.Clone()
-	for name := range s.tenants {
-		if _, exists := next.Tenants[name]; !exists {
-			delete(s.tenants, name)
+
+	// Tenants absent from the replacement document retire their current
+	// generation instead of being deleted: the old generation stays alive to
+	// drain its leases and serve the connections bound to it.
+	retirements := make([]Retirement, 0)
+	for name, gid := range s.current {
+		if _, exists := next.Tenants[name]; exists {
+			continue
 		}
+		g := s.gens[gid]
+		g.Retired = true
+		delete(s.current, name)
+		retirement := Retirement{Tenant: name, Generation: gid, Waiting: g.t.waiting, Running: g.t.running}
+		retirements = append(retirements, retirement)
+		s.emitTenantEvent("tenant_retired", s.now(), retirement)
 	}
-	for name := range next.Tenants {
-		if s.tenants[name] == nil {
-			s.tenants[name] = newTenant(s.floor)
+	sort.Slice(retirements, func(i, j int) bool { return retirements[i].Generation < retirements[j].Generation })
+
+	// Names present in the new document without an active generation get a
+	// fresh incarnation. This is what allows the same tenant name to be
+	// onboarded immediately after its previous generation was retired.
+	for _, name := range next.Names() {
+		if _, exists := s.current[name]; exists {
+			continue
 		}
+		g := s.newGenerationLocked(name, next)
+		s.gens[g.ID] = g
+		s.genOrder = append(s.genOrder, g.ID)
+		s.current[name] = g.ID
+		s.emitTenantEvent("tenant_generation_added", s.now(), Retirement{Tenant: name, Generation: g.ID})
 	}
+
 	s.cfg = next
 	s.names = next.Names()
 	s.revision++
+	s.lastRetirements = retirements
 	evicted := s.trim()
 	s.notify()
 	return policy.Revision{Version: s.revision, Config: next.Clone()}, changes, evicted, nil
 }
 
+// Submit is the legacy Key-based entry point: it admits against the currently
+// active generation of the key's tenant.
 func (s *Scheduler) Submit(key Key, spec work.Spec) (Receipt, error) {
-	if !policy.ValidTenant(key.Tenant) || !policy.ValidJob(key.ID) {
-		return Receipt{}, &Failure{Code: "invalid_job", Detail: "invalid tenant or job identifier"}
-	}
-	if err := spec.Validate(); err != nil {
-		return Receipt{}, &Failure{Code: "invalid_work", Detail: err.Error()}
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if previous := s.records[key]; previous != nil {
-		if previous.job.Spec != spec {
-			return Receipt{}, &Failure{Code: "job_conflict", Detail: "job identifier has different work"}
-		}
-		return Receipt{Job: copyJob(previous.job), Duplicate: true}, nil
-	}
-	t := s.tenants[key.Tenant]
-	if t == nil {
-		return Receipt{}, &Failure{Code: "unknown_tenant", Detail: "tenant is not configured"}
-	}
-	if s.draining {
-		return Receipt{}, &Failure{Code: "draining", Detail: "the node is closing"}
-	}
-	l := t.lanes[spec.Class]
-	if err := s.admission(t, l, key.Tenant, spec.Class); err != nil {
-		return Receipt{}, err
-	}
-	s.serial++
-	item := &entry{job: Job{
-		Key: key, Spec: spec, Serial: s.serial, State: Queued,
-		Accepted: s.now(), AcceptedRevision: s.revision,
-	}}
-	s.enqueue(t, l, item)
-	s.records[key] = item
-	s.emit("accepted", item.job.Accepted, item.job)
-	s.notify()
-	return Receipt{Job: copyJob(item.job)}, nil
+	return s.SubmitScope(Scope{Tenant: key.Tenant}, key.ID, spec)
 }
 
 func (s *Scheduler) emit(kind string, at time.Time, job Job) {
@@ -177,14 +206,14 @@ func (s *Scheduler) emit(kind string, at time.Time, job Job) {
 	}
 }
 
-func (s *Scheduler) admission(t *tenant, l *lane, name string, class policy.Class) error {
+func (s *Scheduler) admission(t *tenant, l *lane, tenantQueueLimit, laneQueueLimit int) error {
 	if s.waiting >= s.cfg.Queued {
 		return &Failure{Code: "node_queue_full", Detail: "node queue limit reached"}
 	}
-	if t.waiting >= s.cfg.Tenants[name].Queued {
+	if t.waiting >= tenantQueueLimit {
 		return &Failure{Code: "tenant_queue_full", Detail: "tenant queue limit reached"}
 	}
-	if l.waiting.Len() >= s.cfg.Lane(name, class).Queued {
+	if l.waiting.Len() >= laneQueueLimit {
 		return &Failure{Code: "lane_queue_full", Detail: "work class queue limit reached"}
 	}
 	return nil
@@ -209,64 +238,20 @@ func (s *Scheduler) remove(t *tenant, l *lane, item *entry) {
 	s.waiting--
 }
 
+// Job is the legacy operations lookup: active generation first, then the
+// newest retired generation of the tenant.
 func (s *Scheduler) Job(key Key) (Job, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if item := s.records[key]; item != nil {
-		return copyJob(item.job), nil
-	}
-	return Job{}, &Failure{Code: "job_missing", Detail: "job is unknown or its receipt expired"}
+	return s.JobAdmin(key, 0)
 }
 
+// List pages the currently active generation of the tenant.
 func (s *Scheduler) List(tenant string, class policy.Class, state State, after uint64, limit int) Page {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	matching := make([]Job, 0)
-	for key, item := range s.records {
-		if key.Tenant != tenant || item.job.Serial <= after {
-			continue
-		}
-		if class != "" && class != item.job.Spec.Class {
-			continue
-		}
-		if state != "" && state != item.job.State {
-			continue
-		}
-		matching = append(matching, item.job)
-	}
-	sort.Slice(matching, func(i, j int) bool { return matching[i].Serial < matching[j].Serial })
-	limit = min(max(1, limit), 128)
-	length := min(limit, len(matching))
-	result := Page{Jobs: make([]Job, 0, length), Next: after, More: len(matching) > length, Revision: s.revision}
-	for _, job := range matching[:length] {
-		result.Jobs = append(result.Jobs, copyJob(job))
-		result.Next = job.Serial
-	}
-	return result
+	return s.ListScope(Scope{Tenant: tenant}, class, state, after, limit)
 }
 
+// Await waits on the currently active generation of the key's tenant.
 func (s *Scheduler) Await(ctx context.Context, key Key) (Job, error) {
-	s.mu.Lock()
-	item := s.records[key]
-	if item == nil {
-		s.mu.Unlock()
-		return Job{}, &Failure{Code: "job_missing", Detail: "job is unknown or its receipt expired"}
-	}
-	for {
-		if item.job.State.Terminal() {
-			job := copyJob(item.job)
-			s.mu.Unlock()
-			return job, nil
-		}
-		next := s.changed
-		s.mu.Unlock()
-		select {
-		case <-ctx.Done():
-			return Job{}, ctx.Err()
-		case <-next:
-		}
-		s.mu.Lock()
-	}
+	return s.AwaitScope(ctx, Scope{Tenant: key.Tenant}, key.ID)
 }
 
 func copyJob(job Job) Job {

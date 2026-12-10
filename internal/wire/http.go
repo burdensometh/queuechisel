@@ -30,8 +30,9 @@ type Metrics struct {
 }
 
 type Updated struct {
-	Current policy.Revision `json:"current"`
-	Changes []policy.Change `json:"changes"`
+	Current     policy.Revision    `json:"current"`
+	Changes     []policy.Change    `json:"changes"`
+	Retirements []queue.Retirement `json:"retirements,omitempty"`
 }
 
 type AdminAPI interface {
@@ -43,8 +44,8 @@ type AdminAPI interface {
 	Metrics(int, bool) Metrics
 	Process() observe.Process
 	Events(uint64, int, string) observe.Events
-	Job(queue.Key) (queue.Job, error)
-	OpenArtifact(queue.Key) (*os.File, artifact.Recorded, error)
+	JobAt(queue.Key, uint64) (queue.Job, error)
+	OpenArtifact(queue.Key, uint64) (*os.File, artifact.Recorded, error)
 }
 
 type admin struct {
@@ -85,8 +86,10 @@ func httpFault(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case "job_missing", "artifact_missing":
 		status = http.StatusNotFound
-	case "stale_revision", "tenant_busy", "not_complete":
+	case "stale_revision", "tenant_busy", "tenant_retired", "not_complete":
 		status = http.StatusConflict
+	case "session_generation":
+		status = http.StatusBadRequest
 	case "draining":
 		status = http.StatusServiceUnavailable
 	}
@@ -198,21 +201,25 @@ func (a *admin) events(w http.ResponseWriter, r *http.Request) {
 	response(w, http.StatusOK, a.api.Events(after, int(limit), tenant))
 }
 
-func pathKey(r *http.Request) (queue.Key, error) {
+func pathKey(r *http.Request) (queue.Key, uint64, error) {
 	key := queue.Key{Tenant: r.PathValue("tenant"), ID: r.PathValue("id")}
 	if !policy.ValidTenant(key.Tenant) || !policy.ValidJob(key.ID) {
-		return queue.Key{}, invalidRequest("invalid tenant or job identifier")
+		return queue.Key{}, 0, invalidRequest("invalid tenant or job identifier")
 	}
-	return key, nil
+	generation, err := parseUint(r.URL.Query().Get("generation"), ^uint64(0))
+	if err != nil {
+		return queue.Key{}, 0, err
+	}
+	return key, generation, nil
 }
 
 func (a *admin) job(w http.ResponseWriter, r *http.Request) {
-	key, err := pathKey(r)
+	key, generation, err := pathKey(r)
 	if err != nil {
 		httpFault(w, err)
 		return
 	}
-	job, err := a.api.Job(key)
+	job, err := a.api.JobAt(key, generation)
 	if err != nil {
 		httpFault(w, err)
 		return
@@ -221,12 +228,12 @@ func (a *admin) job(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *admin) artifact(w http.ResponseWriter, r *http.Request) {
-	key, err := pathKey(r)
+	key, generation, err := pathKey(r)
 	if err != nil {
 		httpFault(w, err)
 		return
 	}
-	file, info, err := a.api.OpenArtifact(key)
+	file, info, err := a.api.OpenArtifact(key, generation)
 	if err != nil {
 		if errors.Is(err, artifact.ErrMissing) {
 			err = &queue.Failure{Code: "artifact_missing", Detail: "artifact is no longer retained"}

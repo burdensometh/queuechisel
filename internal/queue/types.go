@@ -28,6 +28,15 @@ type Key struct {
 	ID     string `json:"id"`
 }
 
+// Scope binds a work connection to one incarnation (generation) of a tenant
+// name. A tenant name can be removed while its old generation still drains
+// and then re-added as a brand-new generation; scopes keep the two namespaces
+// and their capacity accounting apart.
+type Scope struct {
+	Tenant     string `json:"tenant"`
+	Generation uint64 `json:"generation"`
+}
+
 type Artifact struct {
 	Size   int64  `json:"size"`
 	SHA256 string `json:"sha256"`
@@ -35,6 +44,7 @@ type Artifact struct {
 
 type Job struct {
 	Key
+	Generation       uint64        `json:"generation,omitempty"`
 	Serial           uint64        `json:"serial"`
 	Spec             work.Spec     `json:"spec"`
 	State            State         `json:"state"`
@@ -56,12 +66,13 @@ type Receipt struct {
 }
 
 type Lease struct {
-	Key      Key
-	Serial   uint64
-	Worker   int
-	Spec     work.Spec
-	Revision uint64
-	Context  context.Context
+	Key        Key
+	Generation uint64
+	Serial     uint64
+	Worker     int
+	Spec       work.Spec
+	Revision   uint64
+	Context    context.Context
 }
 
 type Transition struct {
@@ -94,12 +105,14 @@ type LaneView struct {
 }
 
 type TenantView struct {
-	Name    string        `json:"name"`
-	QoS     policy.Tenant `json:"qos"`
-	Queued  int           `json:"queued"`
-	Active  int           `json:"active"`
-	Charged int64         `json:"virtual_service"`
-	Lanes   []LaneView    `json:"lanes"`
+	Name       string        `json:"name"`
+	Generation uint64        `json:"generation,omitempty"`
+	Retired    bool          `json:"retired,omitempty"`
+	QoS        policy.Tenant `json:"qos"`
+	Queued     int           `json:"queued"`
+	Active     int           `json:"active"`
+	Charged    int64         `json:"virtual_service"`
+	Lanes      []LaneView    `json:"lanes"`
 }
 
 type Snapshot struct {
@@ -111,6 +124,7 @@ type Snapshot struct {
 	Retained int          `json:"retained"`
 	AsOf     time.Time    `json:"as_of"`
 	Tenants  []TenantView `json:"tenants"`
+	Retired  []TenantView `json:"retired_tenants,omitempty"`
 	Active   []Job        `json:"active"`
 }
 

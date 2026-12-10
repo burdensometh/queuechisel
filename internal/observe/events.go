@@ -12,6 +12,7 @@ type Event struct {
 	Time          time.Time    `json:"time"`
 	Kind          string       `json:"kind"`
 	Tenant        string       `json:"tenant,omitempty"`
+	Generation    uint64       `json:"generation,omitempty"`
 	Class         policy.Class `json:"class,omitempty"`
 	Serial        uint64       `json:"serial,omitempty"`
 	JobID         string       `json:"job_id,omitempty"`

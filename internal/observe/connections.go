@@ -8,6 +8,7 @@ import (
 type Session struct {
 	ID          uint64    `json:"id"`
 	Tenant      string    `json:"tenant,omitempty"`
+	Generation  uint64    `json:"generation,omitempty"`
 	Connected   time.Time `json:"connected"`
 	LastRequest time.Time `json:"last_request,omitempty"`
 	Requests    uint64    `json:"requests"`
@@ -52,7 +53,7 @@ func (l *Ledger) Refuse(at time.Time) {
 	l.events.append(Event{Kind: "connection_refused", Time: at})
 }
 
-func (l *Ledger) Bind(at time.Time, id uint64, tenant string) {
+func (l *Ledger) Bind(at time.Time, id uint64, tenant string, generation uint64) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	session, ok := l.connections.active[id]
@@ -60,8 +61,9 @@ func (l *Ledger) Bind(at time.Time, id uint64, tenant string) {
 		return
 	}
 	session.Tenant = tenant
+	session.Generation = generation
 	l.connections.active[id] = session
-	l.events.append(Event{Kind: "connection_bound", Time: at, Session: id, Tenant: tenant})
+	l.events.append(Event{Kind: "connection_bound", Time: at, Session: id, Tenant: tenant, Generation: generation})
 }
 
 func (l *Ledger) Close(at time.Time, id uint64, reason string) {

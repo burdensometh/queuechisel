@@ -22,8 +22,9 @@ func (n *Node) Replace(update policy.Update) (wire.Updated, error) {
 	if err != nil {
 		return wire.Updated{}, err
 	}
+	retirements := n.queue.TakeRetirements()
 	n.cleanup(evicted)
-	return wire.Updated{Current: revision, Changes: changes}, nil
+	return wire.Updated{Current: revision, Changes: changes, Retirements: retirements}, nil
 }
 
 func (n *Node) Activity() queue.Snapshot {

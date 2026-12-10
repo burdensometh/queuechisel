@@ -18,10 +18,21 @@ func (s *Scheduler) Snapshot() Snapshot {
 		Retained: s.terminal.Len(),
 		AsOf:     s.now(),
 		Tenants:  make([]TenantView, 0, len(s.names)),
+		Retired:  make([]TenantView, 0),
 		Active:   make([]Job, 0, len(s.active)),
 	}
 	for _, name := range s.names {
-		out.Tenants = append(out.Tenants, s.tenantView(name, s.tenants[name]))
+		g := s.gens[s.current[name]]
+		if g == nil {
+			continue
+		}
+		out.Tenants = append(out.Tenants, s.tenantView(g))
+	}
+	for _, id := range s.genOrder {
+		g := s.gens[id]
+		if g != nil && g.Retired {
+			out.Retired = append(out.Retired, s.tenantView(g))
+		}
 	}
 	for _, item := range s.active {
 		out.Active = append(out.Active, copyJob(item.job))
@@ -30,34 +41,36 @@ func (s *Scheduler) Snapshot() Snapshot {
 	return out
 }
 
-func (s *Scheduler) tenantView(name string, t *tenant) TenantView {
-	limit := s.cfg.Tenants[name]
+func (s *Scheduler) tenantView(g *Generation) TenantView {
+	name := g.Tenant
+	limit := s.tenantLimits(g)
 	limit.Lanes = maps.Clone(limit.Lanes)
 	v := TenantView{
-		Name: name, QoS: limit, Queued: t.waiting, Active: t.running, Charged: t.service,
+		Name: name, Generation: g.ID, Retired: g.Retired, QoS: limit,
+		Queued: g.t.waiting, Active: g.t.running, Charged: g.t.service,
 		Lanes: make([]LaneView, 0, len(policy.Classes())),
 	}
 	for _, class := range policy.Classes() {
-		l := t.lanes[class]
-		q := s.cfg.Lane(name, class)
+		l := g.t.lanes[class]
+		q := s.laneLimits(g, class)
 		lv := LaneView{Class: class, QoS: q, Queued: l.waiting.Len(), Active: l.running, Charged: l.service}
 		if head := l.waiting.Front(); head != nil {
 			job := copyJob(head.Value.(*entry).job)
 			lv.Head = &job
-			lv.Blocked = s.blocked(t, l, limit, q)
+			lv.Blocked = s.blocked(g, l, limit, q)
 		}
 		v.Lanes = append(v.Lanes, lv)
 	}
 	return v
 }
 
-func (s *Scheduler) blocked(t *tenant, l *lane, limits policy.Tenant, qos policy.Lane) string {
+func (s *Scheduler) blocked(g *Generation, l *lane, limits policy.Tenant, qos policy.Lane) string {
 	switch {
 	case s.draining:
 		return "draining"
 	case l.running >= qos.Active:
 		return "lane_capacity"
-	case t.running >= limits.Active:
+	case g.t.running >= limits.Active:
 		return "tenant_capacity"
 	case s.running >= s.cfg.Parallel:
 		return "node_capacity"

@@ -14,13 +14,13 @@ import (
 )
 
 type peer struct {
-	id     uint64
-	tenant string
-	conn   net.Conn
-	in     *bufio.Reader
-	cfg    Settings
-	api    JobAPI
-	log    SessionLog
+	id    uint64
+	scope queue.Scope
+	conn  net.Conn
+	in    *bufio.Reader
+	cfg   Settings
+	api   JobAPI
+	log   SessionLog
 }
 
 func newPeer(id uint64, conn net.Conn, cfg Settings, api JobAPI, log SessionLog) *peer {
@@ -87,14 +87,17 @@ func (p *peer) handle(ctx context.Context, line []byte) Response {
 }
 
 func (p *peer) dispatch(ctx context.Context, r Request) (any, error) {
-	if p.tenant == "" {
+	if p.scope.Tenant == "" {
 		if r.Op != "hello" || !policy.ValidTenant(r.Tenant) {
 			return nil, invalidRequest("hello with a configured tenant is required")
 		}
 		hello, err := p.api.Hello(p.id, r.Tenant)
 		if err == nil {
-			p.tenant = r.Tenant
-			p.log.Bind(time.Now(), p.id, r.Tenant)
+			// The scope is fixed at hello time: a later removal and re-add of
+			// the same tenant name must not redirect this connection to the
+			// new generation.
+			p.scope = queue.Scope{Tenant: r.Tenant, Generation: hello.Generation}
+			p.log.Bind(time.Now(), p.id, r.Tenant, hello.Generation)
 		}
 		return hello, err
 	}
@@ -111,35 +114,35 @@ func (p *peer) dispatch(ctx context.Context, r Request) (any, error) {
 		if r.Limit == 0 {
 			r.Limit = 25
 		}
-		return p.api.List(p.tenant, r.Class, r.State, r.After, r.Limit), nil
+		return p.api.List(p.scope, r.Class, r.State, r.After, r.Limit), nil
 	case "submit", "job", "cancel", "wait":
 		if !policy.ValidJob(r.ID) {
 			return nil, invalidRequest("valid job ID is required")
 		}
-		return p.jobOperation(ctx, r, queue.Key{Tenant: p.tenant, ID: r.ID})
+		return p.jobOperation(ctx, r, r.ID)
 	default:
 		return nil, invalidRequest("unknown operation")
 	}
 }
 
-func (p *peer) jobOperation(ctx context.Context, r Request, key queue.Key) (any, error) {
+func (p *peer) jobOperation(ctx context.Context, r Request, id string) (any, error) {
 	switch r.Op {
 	case "submit":
 		if r.Work == nil {
 			return nil, invalidRequest("work is required")
 		}
-		return p.api.Submit(key, *r.Work)
+		return p.api.Submit(p.scope, id, *r.Work)
 	case "job":
-		return p.api.Job(key)
+		return p.api.Job(p.scope, id)
 	case "cancel":
-		return p.api.Cancel(key)
+		return p.api.Cancel(p.scope, id)
 	case "wait":
 		if r.WaitMS < 1 || time.Duration(r.WaitMS) > MaxWait/time.Millisecond {
 			return nil, invalidRequest("wait_ms must be between 1 and 5000")
 		}
 		acquisition, cancel := context.WithTimeout(ctx, time.Duration(r.WaitMS)*time.Millisecond)
 		defer cancel()
-		return p.api.Await(acquisition, key)
+		return p.api.Await(acquisition, p.scope, id)
 	default:
 		return nil, invalidRequest("unknown job operation")
 	}
