@@ -55,6 +55,12 @@ func (s *Scheduler) Finish(lease Lease, runError error, publish Publish) (Transi
 			item.job.Artifact = &artifact
 		}
 	}
+	if phase == Canceled {
+		// The execution has returned and the slot is still held until
+		// release(); only now may the estimate be replaced by the work
+		// actually completed. The lease settles exactly once.
+		s.settleCanceled(item)
+	}
 	s.release(item)
 	result := s.finish(item, phase)
 	s.notify()
@@ -146,4 +152,77 @@ func (s *Scheduler) Drain() []Transition {
 	}
 	s.notify()
 	return canceled
+}
+
+// leaseAccount is the frozen price of one grant. The virtual-service clocks
+// received exactly tenantCharge and laneCharge, computed with the weights in
+// force when the lease was issued. Cancellation settlement re-prices those
+// same increments against measured work and never re-reads the current
+// policy, so a weight change interleaved with the cancellation cannot alter
+// the old lease and every lease is reconciled at most once.
+type leaseAccount struct {
+	estimated    int64
+	tenantWeight int
+	laneWeight   int
+	tenantCharge int64
+	laneCharge   int64
+	settled      bool
+}
+
+// settledIncrement prices the completed fraction of a granted lease in the
+// scheduler's scaled virtual-service domain: ceil(1024 * estimated *
+// done / (total * weight)). At full completion it is identical to the grant
+// increment produced by weightedCost, so a cancellation that raced a fully
+// finished job leaves the clocks untouched.
+func settledIncrement(estimated int64, done, total uint64, weight int, granted int64) int64 {
+	if total == 0 || done == 0 {
+		return 0
+	}
+	if done >= total {
+		return granted
+	}
+	numerator := strideScale * estimated * int64(done)
+	denominator := int64(total) * int64(weight)
+	return (numerator + denominator - 1) / denominator
+}
+
+// settleCanceled replaces the whole-item grant increments on the tenant and
+// class virtual-service clocks with the increments for the work actually
+// measured. It runs under the scheduler lock from Finish, which is the only
+// path that removes the lease from the active map; the settled flag makes
+// the one-shot contract explicit.
+func (s *Scheduler) settleCanceled(item *entry) {
+	account := &item.account
+	if account.settled {
+		return
+	}
+	account.settled = true
+	done := item.job.Progress.CompletedWork(item.job.Spec)
+	total := item.job.Spec.WorkTotal()
+
+	var tenantActual, laneActual int64
+	tenant := s.tenants[item.job.Tenant]
+	var lane *lane
+	if tenant != nil {
+		lane = tenant.lanes[item.job.Spec.Class]
+	}
+	if tenant != nil && account.tenantCharge != 0 {
+		tenantActual = settledIncrement(account.estimated, done, total, account.tenantWeight, account.tenantCharge)
+		tenant.service += tenantActual - account.tenantCharge
+	}
+	if lane != nil && account.laneCharge != 0 {
+		laneActual = settledIncrement(account.estimated, done, total, account.laneWeight, account.laneCharge)
+		lane.service += laneActual - account.laneCharge
+	}
+	item.job.Settlement = &Settlement{
+		EstimatedCost: account.estimated,
+		CompletedWork: done,
+		TotalWork:     total,
+		TenantWeight:  account.tenantWeight,
+		LaneWeight:    account.laneWeight,
+		TenantCharge:  tenantActual,
+		LaneCharge:    laneActual,
+		TenantRefund:  account.tenantCharge - tenantActual,
+		LaneRefund:    account.laneCharge - laneActual,
+	}
 }

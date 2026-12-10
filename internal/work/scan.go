@@ -9,6 +9,10 @@ import (
 
 const step uint64 = 0x9e3779b97f4a7c15
 
+// scanCheckpointSamples is the cooperative cancellation and progress
+// granularity inside one scan unit.
+const scanCheckpointSamples = 256
+
 type reduction struct {
 	Count uint64
 	Sum   uint64
@@ -48,18 +52,29 @@ func (r reduction) bytes() [48]byte {
 
 func runScan(ctx context.Context, spec Spec, output io.Writer, report Reporter) error {
 	var result reduction
+	completedUnits := 0
+	emit := func(units int) {
+		if report != nil {
+			// result.Count is the cumulative number of samples processed,
+			// including the finished part of the unit in flight.
+			report(Progress{Units: units, Operations: result.Count, Work: result.Count})
+		}
+	}
 	for unit := 0; unit < spec.Units; unit++ {
 		for offset := 0; offset < spec.Effort; offset++ {
-			if offset%512 == 0 {
+			if offset%scanCheckpointSamples == 0 {
 				if err := ctx.Err(); err != nil {
+					emit(completedUnits)
 					return err
+				}
+				if offset > 0 {
+					emit(completedUnits)
 				}
 			}
 			result.add(sampleAt(spec.Seed, result.Count))
 		}
-		if report != nil {
-			report(Progress{Units: unit + 1, Operations: result.Count})
-		}
+		completedUnits++
+		emit(completedUnits)
 	}
 	if err := ctx.Err(); err != nil {
 		return err

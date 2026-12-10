@@ -47,7 +47,26 @@ type Job struct {
 	Ended            *time.Time    `json:"ended,omitempty"`
 	Progress         work.Progress `json:"progress"`
 	Artifact         *Artifact     `json:"artifact,omitempty"`
+	Settlement       *Settlement   `json:"settlement,omitempty"`
 	Error            string        `json:"error,omitempty"`
+}
+
+// Settlement is the one-time re-pricing of a canceled running lease against
+// the work actually completed when its execution returned. The tenant and
+// class shares are re-priced with the weights frozen at grant; the recorded
+// refunds are the difference between the whole-item grant increments and
+// the measured-work increments in the scheduler's scaled virtual-service
+// domain.
+type Settlement struct {
+	EstimatedCost int64  `json:"estimated_cost"`
+	CompletedWork uint64 `json:"completed_work"`
+	TotalWork     uint64 `json:"total_work"`
+	TenantWeight  int    `json:"tenant_weight"`
+	LaneWeight    int    `json:"lane_weight"`
+	TenantCharge  int64  `json:"tenant_charge"`
+	LaneCharge    int64  `json:"lane_charge"`
+	TenantRefund  int64  `json:"tenant_refund"`
+	LaneRefund    int64  `json:"lane_refund"`
 }
 
 type Receipt struct {

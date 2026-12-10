@@ -93,12 +93,25 @@ func (s *Scheduler) grant(ctx context.Context, worker int, best choice) Lease {
 	s.running++
 	best.tenant.running++
 	best.lane.running++
+	// The increments below are exactly what this lease adds to the two
+	// virtual-service clocks. Freeze them together with the weights effective
+	// at grant so a later policy update cannot change how the old lease is
+	// settled.
+	tenantCharge := best.tenantFinish - best.tenant.service
+	laneCharge := best.laneFinish - best.lane.service
 	best.tenant.service = best.tenantFinish
 	best.lane.service = best.laneFinish
 	s.advanceFloors(best)
 	item := best.item
 	item.job.State = Running
 	item.job.Charge = item.job.Spec.Cost()
+	item.account = leaseAccount{
+		estimated:    item.job.Charge,
+		tenantWeight: s.cfg.Tenants[best.name].Weight,
+		laneWeight:   s.cfg.Lane(best.name, item.job.Spec.Class).Weight,
+		tenantCharge: tenantCharge,
+		laneCharge:   laneCharge,
+	}
 	now := s.now()
 	item.job.Started = &now
 	item.job.Worker = worker

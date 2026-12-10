@@ -15,6 +15,7 @@ type entry struct {
 	job     Job
 	element *list.Element
 	stop    context.CancelFunc
+	account leaseAccount
 }
 
 type lane struct {
@@ -281,6 +282,10 @@ func copyJob(job Job) Job {
 	if job.Artifact != nil {
 		artifact := *job.Artifact
 		job.Artifact = &artifact
+	}
+	if job.Settlement != nil {
+		settlement := *job.Settlement
+		job.Settlement = &settlement
 	}
 	return job
 }
