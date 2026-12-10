@@ -28,7 +28,7 @@ func main() {
 
 func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: queuechisel serve|defaults|inspect|run|load|watch|compare")
+		return errors.New("usage: queuechisel serve|defaults|inspect|run|batch|load|watch|compare")
 	}
 	switch args[0] {
 	case "serve":
@@ -45,6 +45,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return inspect(args[1], out)
 	case "run":
 		return runWork(ctx, args[1:], out, errOut)
+	case "batch":
+		return batchWork(ctx, args[1:], out, errOut)
 	case "load":
 		return loadNode(ctx, args[1:], out, errOut)
 	case "watch":

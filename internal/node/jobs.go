@@ -17,6 +17,13 @@ func (n *Node) Submit(key queue.Key, spec work.Spec) (queue.Receipt, error) {
 	return n.queue.Submit(key, spec)
 }
 
+// BatchSubmit admits a whole mixed-class group atomically for the bound
+// tenant. The scheduler returns either all original/new receipts or a
+// failure that created no state.
+func (n *Node) BatchSubmit(tenant string, items []queue.BatchItem) (queue.BatchResult, error) {
+	return n.queue.SubmitBatch(tenant, items)
+}
+
 func (n *Node) Job(key queue.Key) (queue.Job, error) {
 	return n.queue.Job(key)
 }

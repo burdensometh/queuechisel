@@ -74,6 +74,10 @@ type Failure struct {
 	Code     string
 	Detail   string
 	Revision uint64
+	// Index is the zero-based position of the offending item in a batch.
+	Index int
+	// JobID is the identifier of the offending batch item, when applicable.
+	JobID string
 }
 
 func (f *Failure) Error() string {

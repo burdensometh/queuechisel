@@ -24,7 +24,7 @@ type peer struct {
 }
 
 func newPeer(id uint64, conn net.Conn, cfg Settings, api JobAPI, log SessionLog) *peer {
-	return &peer{id: id, conn: conn, in: bufio.NewReaderSize(conn, MaxFrame), cfg: cfg, api: api, log: log}
+	return &peer{id: id, conn: conn, in: bufio.NewReaderSize(conn, MaxRequestFrame), cfg: cfg, api: api, log: log}
 }
 
 func (p *peer) serve(ctx context.Context) string {
@@ -112,6 +112,9 @@ func (p *peer) dispatch(ctx context.Context, r Request) (any, error) {
 			r.Limit = 25
 		}
 		return p.api.List(p.tenant, r.Class, r.State, r.After, r.Limit), nil
+	case "batch", "submit_batch", "batch_submit", "submit_many", "multi_submit",
+		"group", "submit_group", "group_submit":
+		return p.batchOperation(r)
 	case "submit", "job", "cancel", "wait":
 		if !policy.ValidJob(r.ID) {
 			return nil, invalidRequest("valid job ID is required")

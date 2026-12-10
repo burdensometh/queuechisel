@@ -16,6 +16,14 @@ The startup line gives the PID, instance, work endpoint, operations endpoint and
 /tmp/queuechisel run -id scan-1 -tenant archive -class scan -units 64 -effort 512
 /tmp/queuechisel run -id media-1 -tenant studio -class render -units 16 -effort 4096
 /tmp/queuechisel load -plan fixtures/mixed.json
+cat >/tmp/group.json <<'JSON'
+{"tenant":"studio","jobs":[
+  {"id":"group-interactive","work":{"class":"interactive","units":2,"effort":256,"seed":66}},
+  {"id":"group-scan","work":{"class":"scan","units":4,"effort":2048,"seed":73}},
+  {"id":"group-render","work":{"class":"render","units":16,"effort":4096,"seed":50}}
+]}
+JSON
+/tmp/queuechisel batch -tcp 127.0.0.1:7417 -plan /tmp/group.json
 /tmp/queuechisel watch -tenant studio -duration 3s -interval 40ms > before.json
 /tmp/queuechisel watch -tenant studio -duration 3s -interval 40ms > after.json
 /tmp/queuechisel compare before.json after.json
@@ -31,10 +39,13 @@ Send one UTF-8 JSON object per newline, with a positive request sequence. The fi
 | --- | --- |
 | ping | Returns the session ID, effective configuration revision and server time |
 | submit | `id`, `work` with class, units, effort and seed. Returns an acceptance or an idempotent receipt for the same specification |
+| batch | `jobs`: an ordered array of `{id, work}` groups (1–1024 items, mixed classes allowed). Admits the whole group atomically and returns `{revision, count, accepted, duplicates, receipts, jobs, ...}` with one receipt per item in request order. If any new item cannot fit the node/tenant/class queue or an existing ID carries different work, the whole request fails with `job_conflict`/`node_queue_full`/`tenant_queue_full`/`lane_queue_full` (the fault carries zero-based `index` and `job_id`) and creates no receipts, queue occupancy, serials or execution. IDs that already exist with the identical specification are idempotent replays: their original receipts (and serials) are returned with `duplicate: true` and consume no extra quota, so retrying the same group after a lost response is safe. The decide-and-commit runs under the scheduler lock, so concurrent connections and online policy replacements are adjudicated against the capacity actually available at group acceptance time |
 | job | `id`. Returns the current receipt, including measured progress and the issuing revision when started |
 | wait | `id`, `wait_ms` from 1 to 5000. Waits for terminal state or returns `wait_expired` |
 | list | Optional `after` serial, `limit` up to 128, `class` and `state`; pages through retained jobs |
 | cancel | `id`. A queued job ends immediately. A running job enters canceling and holds its execution slot until execution returns |
+
+`queuechisel batch -tcp 127.0.0.1:7417 -plan group.json` submits a group file `{"tenant":"studio","jobs":[{"id":"...","work":{...}}]}` and prints the group reply; add `-wait` to wait for every receipt to finish. `scripts/batch_check.py /tmp/queuechisel` drives the atomicity, idempotent retry, concurrent-capacity and online-de-rate scenarios end to end.
 
 A connection can go away while its accepted work continues. The retained terminal limit is global. After a receipt expires, reusing its ID creates a new serial. Jobs move through queued, running, optional canceling, and succeeded, failed or canceled. Cancellation and artifact publication are settled under the same scheduler lock. The server returns a fault for an unavailable job rather than interpreting the same ID in another tenant.
 

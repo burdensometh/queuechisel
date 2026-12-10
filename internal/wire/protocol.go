@@ -18,9 +18,11 @@ import (
 
 const (
 	MaxFrame        = 4096
+	MaxRequestFrame = 256 << 10
 	DefaultSessions = 64
 	MaxSessions     = 256
 	MaxWait         = 5 * time.Second
+	MaxBatchItems   = queue.MaxBatchItems
 )
 
 type Request struct {
@@ -34,6 +36,16 @@ type Request struct {
 	Limit  int          `json:"limit,omitempty"`
 	Class  policy.Class `json:"class,omitempty"`
 	State  queue.State  `json:"state,omitempty"`
+
+	// Group admission payloads. The canonical op is "batch" with "jobs";
+	// the alternate keys and op names are accepted for protocol compatibility.
+	Batch    []queue.BatchItem `json:"batch,omitempty"`
+	Jobs     []queue.BatchItem `json:"jobs,omitempty"`
+	Items    []queue.BatchItem `json:"items,omitempty"`
+	Group    []queue.BatchItem `json:"group,omitempty"`
+	Entries  []queue.BatchItem `json:"entries,omitempty"`
+	Tasks    []queue.BatchItem `json:"tasks,omitempty"`
+	Requests []queue.BatchItem `json:"requests,omitempty"`
 }
 
 type Response struct {
@@ -47,6 +59,10 @@ type Fault struct {
 	Code     string `json:"code"`
 	Detail   string `json:"detail"`
 	Revision uint64 `json:"revision,omitempty"`
+	// Index is the zero-based batch position of the failing item; it is 0
+	// for faults not tied to a batch item (and is always emitted).
+	Index int    `json:"index"`
+	JobID string `json:"job_id,omitempty"`
 }
 
 type Hello struct {
@@ -67,6 +83,7 @@ type JobAPI interface {
 	Hello(uint64, string) (Hello, error)
 	Pong(uint64) Pong
 	Submit(queue.Key, work.Spec) (queue.Receipt, error)
+	BatchSubmit(string, []queue.BatchItem) (queue.BatchResult, error)
 	Job(queue.Key) (queue.Job, error)
 	Cancel(queue.Key) (queue.Job, error)
 	List(string, policy.Class, queue.State, uint64, int) queue.Page
@@ -87,7 +104,7 @@ var errIncomplete = errors.New("connection ended in the middle of a frame")
 func readFrame(in *bufio.Reader) ([]byte, int, error) {
 	frame, err := in.ReadSlice('\n')
 	n := len(frame)
-	if errors.Is(err, bufio.ErrBufferFull) || n > MaxFrame {
+	if errors.Is(err, bufio.ErrBufferFull) || n > MaxRequestFrame {
 		return nil, n, errFrameSize
 	}
 	if errors.Is(err, io.EOF) && n != 0 {
@@ -122,7 +139,13 @@ func send(conn net.Conn, response Response, timeout time.Duration) (int, error) 
 func fault(err error) *Fault {
 	var failure *queue.Failure
 	if errors.As(err, &failure) {
-		return &Fault{Code: failure.Code, Detail: failure.Detail, Revision: failure.Revision}
+		return &Fault{
+			Code:     failure.Code,
+			Detail:   failure.Detail,
+			Revision: failure.Revision,
+			Index:    failure.Index,
+			JobID:    failure.JobID,
+		}
 	}
 	var invalid *policy.Invalid
 	if errors.As(err, &invalid) {

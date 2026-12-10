@@ -16,7 +16,7 @@ import (
 	"queuechisel/internal/work"
 )
 
-const MaxReply = 128 << 10
+const MaxReply = 1 << 20
 
 type RemoteError struct {
 	Fault Fault
@@ -96,6 +96,30 @@ func (c *Client) Submit(ctx context.Context, id string, spec work.Spec) (queue.R
 		err = errors.New("work receipt mismatch")
 	}
 	return receipt, err
+}
+
+// SubmitBatch sends one atomic group admission and validates that the reply
+// contains one ordered receipt per requested item.
+func (c *Client) SubmitBatch(ctx context.Context, items []queue.BatchItem) (BatchReply, error) {
+	var reply BatchReply
+	err := c.request(ctx, Request{Op: OpBatch, Jobs: items}, &reply)
+	if err != nil {
+		return BatchReply{}, err
+	}
+	if reply.Count != len(items) || len(reply.Receipts) != len(items) {
+		return BatchReply{}, errors.New("batch receipt count mismatch")
+	}
+	for i, receipt := range reply.Receipts {
+		if receipt.ID != items[i].ID || receipt.Tenant != c.hello.Tenant || receipt.Serial == 0 {
+			return BatchReply{}, errors.New("batch receipt identity mismatch")
+		}
+	}
+	return reply, nil
+}
+
+// SubmitGroup is an alias for SubmitBatch.
+func (c *Client) SubmitGroup(ctx context.Context, items []queue.BatchItem) (BatchReply, error) {
+	return c.SubmitBatch(ctx, items)
 }
 
 func (c *Client) Lookup(ctx context.Context, id string) (queue.Job, error) {
