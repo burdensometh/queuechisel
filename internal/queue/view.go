@@ -20,6 +20,10 @@ func (s *Scheduler) Snapshot() Snapshot {
 		Tenants:  make([]TenantView, 0, len(s.names)),
 		Active:   make([]Job, 0, len(s.active)),
 	}
+	if s.drain != nil {
+		info := s.drainViewLocked()
+		out.Drain = &info
+	}
 	for _, name := range s.names {
 		out.Tenants = append(out.Tenants, s.tenantView(name, s.tenants[name]))
 	}

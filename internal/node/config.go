@@ -14,22 +14,24 @@ import (
 )
 
 type Config struct {
-	TCP      string
-	HTTP     string
-	Data     string
-	Quota    int64
-	Events   int
-	Sessions int
-	Idle     time.Duration
-	Write    time.Duration
-	Policy   policy.Config
+	TCP           string
+	HTTP          string
+	Data          string
+	Quota         int64
+	Events        int
+	Sessions      int
+	Idle          time.Duration
+	Write         time.Duration
+	DrainDeadline time.Duration
+	Policy        policy.Config
 }
 
 func Defaults() Config {
 	return Config{
 		TCP: "127.0.0.1:7417", HTTP: "127.0.0.1:7418",
 		Data: "var", Quota: 256 << 20, Events: 4096, Sessions: wire.DefaultSessions,
-		Idle: 90 * time.Second, Write: 10 * time.Second, Policy: policy.Default(),
+		Idle: 90 * time.Second, Write: 10 * time.Second,
+		DrainDeadline: 0, Policy: policy.Default(),
 	}
 }
 
@@ -68,6 +70,9 @@ func (c Config) Validate() error {
 	}
 	if c.Idle < time.Second || c.Idle > time.Hour || c.Write < time.Second || c.Write > time.Minute {
 		return errors.New("idle must be 1s–1h and write timeout must be 1s–1m")
+	}
+	if c.DrainDeadline != 0 && (c.DrainDeadline < time.Millisecond || c.DrainDeadline > 10*time.Minute) {
+		return errors.New("drain deadline must be 0 (immediate shutdown) or between 1ms and 10m")
 	}
 	return c.Policy.Validate()
 }

@@ -34,6 +34,9 @@ type Request struct {
 	Limit  int          `json:"limit,omitempty"`
 	Class  policy.Class `json:"class,omitempty"`
 	State  queue.State  `json:"state,omitempty"`
+	// Drain trigger fields (op "drain"); either millisecond deadline form.
+	DrainMS    int64 `json:"drain_ms,omitempty"`
+	DeadlineMS int64 `json:"deadline_ms,omitempty"`
 }
 
 type Response struct {
@@ -71,6 +74,7 @@ type JobAPI interface {
 	Cancel(queue.Key) (queue.Job, error)
 	List(string, policy.Class, queue.State, uint64, int) queue.Page
 	Await(context.Context, queue.Key) (queue.Job, error)
+	StartDrain(queue.DrainOptions) (queue.DrainInfo, error)
 }
 
 type SessionLog interface {

@@ -17,10 +17,11 @@ import (
 )
 
 type Health struct {
-	Instance string `json:"instance"`
-	PID      int    `json:"pid"`
-	Ready    bool   `json:"ready"`
-	Revision uint64 `json:"revision"`
+	Instance string           `json:"instance"`
+	PID      int              `json:"pid"`
+	Ready    bool             `json:"ready"`
+	Revision uint64           `json:"revision"`
+	Drain    *queue.DrainInfo `json:"drain,omitempty"`
 }
 
 type Metrics struct {
@@ -45,6 +46,8 @@ type AdminAPI interface {
 	Events(uint64, int, string) observe.Events
 	Job(queue.Key) (queue.Job, error)
 	OpenArtifact(queue.Key) (*os.File, artifact.Recorded, error)
+	StartDrain(queue.DrainOptions) (queue.DrainInfo, error)
+	DrainStatus() (queue.DrainInfo, bool)
 }
 
 type admin struct {
@@ -62,6 +65,14 @@ func Admin(api AdminAPI) http.Handler {
 	mux.HandleFunc("GET /metrics", a.metrics)
 	mux.HandleFunc("GET /process", a.process)
 	mux.HandleFunc("GET /events", a.events)
+	mux.HandleFunc("GET /drain", a.drainStatus)
+	mux.HandleFunc("POST /drain", a.startDrain)
+	mux.HandleFunc("GET /drain/status", a.drainStatus)
+	mux.HandleFunc("POST /drain/start", a.startDrain)
+	mux.HandleFunc("GET /control/drain", a.drainStatus)
+	mux.HandleFunc("POST /control/drain", a.startDrain)
+	mux.HandleFunc("GET /api/drain", a.drainStatus)
+	mux.HandleFunc("POST /api/drain", a.startDrain)
 	mux.HandleFunc("GET /jobs/{tenant}/{id}", a.job)
 	mux.HandleFunc("GET /jobs/{tenant}/{id}/artifact", a.artifact)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

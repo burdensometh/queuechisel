@@ -40,6 +40,14 @@ type Node struct {
 	stopErr  error
 	ctx      context.Context
 	cancel   context.CancelFunc
+
+	drainMu sync.Mutex
+	drain   *drainRun
+}
+
+// drainRun tracks one armed deadline drain and its orchestration goroutine.
+type drainRun struct {
+	done chan struct{}
 }
 
 type Startup struct {
@@ -133,6 +141,11 @@ func (n *Node) Close(ctx context.Context) error {
 	}
 }
 
+// Done is closed once the node has fully shut down.
+func (n *Node) Done() <-chan struct{} {
+	return n.done
+}
+
 func (n *Node) shutdown() {
 	defer close(n.done)
 	n.ready.Store(false)
@@ -155,12 +168,19 @@ func (n *Node) shutdown() {
 }
 
 func (n *Node) Health() wire.Health {
-	return wire.Health{Instance: n.instance, PID: n.pid, Ready: n.ready.Load(), Revision: n.queue.Version()}
+	health := wire.Health{Instance: n.instance, PID: n.pid, Ready: n.ready.Load(), Revision: n.queue.Version()}
+	if info, ok := n.queue.DrainStatus(); ok {
+		health.Drain = &info
+	}
+	return health
 }
 
 func (n *Node) Hello(id uint64, tenant string) (wire.Hello, error) {
 	revision, ok := n.queue.SessionRevision(tenant)
 	if !ok {
+		if n.queue.Draining() {
+			return wire.Hello{}, &queue.Failure{Code: "draining", Detail: "node is draining; no new work sessions are accepted"}
+		}
 		return wire.Hello{}, &queue.Failure{Code: "unknown_tenant", Detail: "tenant cannot open a work session"}
 	}
 	return wire.Hello{Session: id, Tenant: tenant, Instance: n.instance, PID: n.pid, Revision: revision}, nil

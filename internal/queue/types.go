@@ -48,6 +48,51 @@ type Job struct {
 	Progress         work.Progress `json:"progress"`
 	Artifact         *Artifact     `json:"artifact,omitempty"`
 	Error            string        `json:"error,omitempty"`
+	Reason           string        `json:"reason,omitempty"`
+}
+
+// Drain reasons give a machine-readable explanation for jobs terminalized by
+// a deadline-bounded drain.
+const (
+	DrainReasonQueued   = "drain_queued"
+	DrainReasonDeadline = "drain_deadline"
+)
+
+// DrainPhase is the lifecycle phase of an online drain.
+type DrainPhase string
+
+const (
+	// DrainGrace accepts completion of leases already granted; new work is
+	// rejected and queued jobs were terminalized at drain entry.
+	DrainGrace DrainPhase = "grace"
+	// DrainFinalizing means the deadline elapsed and outstanding leases were
+	// canceled; their workers are settling.
+	DrainFinalizing DrainPhase = "finalizing"
+	// DrainComplete means every job is terminal and every worker has returned;
+	// the node is about to close its listeners.
+	DrainComplete DrainPhase = "complete"
+)
+
+// DrainOptions parameterizes an online drain.
+type DrainOptions struct {
+	Deadline time.Time
+	Linger   time.Duration
+}
+
+// DrainInfo is the observable state of a drain.
+type DrainInfo struct {
+	Draining       bool       `json:"draining"`
+	Phase          DrainPhase `json:"phase"`
+	StartedAt      time.Time  `json:"started_at"`
+	Deadline       time.Time  `json:"deadline"`
+	DeadlineMS     int64      `json:"deadline_ms"`
+	LingerMS       int64      `json:"linger_ms,omitempty"`
+	QueuedCanceled int        `json:"queued_canceled"`
+	ForcedCanceled int        `json:"forced_canceled"`
+	Active         int        `json:"active"`
+	Queued         int        `json:"queued"`
+	CompletedAt    *time.Time `json:"completed_at,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
 }
 
 type Receipt struct {
@@ -105,6 +150,7 @@ type TenantView struct {
 type Snapshot struct {
 	Revision uint64       `json:"revision"`
 	Draining bool         `json:"draining"`
+	Drain    *DrainInfo   `json:"drain,omitempty"`
 	Parallel int          `json:"parallel"`
 	Queued   int          `json:"queued"`
 	Running  int          `json:"running"`

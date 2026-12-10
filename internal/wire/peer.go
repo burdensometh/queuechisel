@@ -104,6 +104,8 @@ func (p *peer) dispatch(ctx context.Context, r Request) (any, error) {
 	switch r.Op {
 	case "ping":
 		return p.api.Pong(p.id), nil
+	case "drain":
+		return p.drain(r)
 	case "list":
 		if (r.Class != "" && !r.Class.Valid()) || !validState(r.State) || r.Limit < 0 || r.Limit > 128 {
 			return nil, invalidRequest("invalid job list filter")
@@ -143,4 +145,24 @@ func (p *peer) jobOperation(ctx context.Context, r Request, key queue.Key) (any,
 	default:
 		return nil, invalidRequest("unknown job operation")
 	}
+}
+
+// drain arms the node-wide deadline drain from a bound work connection. The
+// deadline is given in milliseconds via drain_ms or deadline_ms; the default
+// matches the operations API. The call returns once the drain has started.
+func (p *peer) drain(r Request) (any, error) {
+	ms := r.DrainMS
+	if ms <= 0 {
+		ms = r.DeadlineMS
+	}
+	if ms <= 0 {
+		ms = int64(queue.DefaultDrainDeadline / time.Millisecond)
+	}
+	if ms < int64(queue.MinDrainDeadline/time.Millisecond) || ms > int64(queue.MaxDrainDeadline/time.Millisecond) {
+		return nil, invalidRequest("drain deadline must be between 1ms and 10m")
+	}
+	return p.api.StartDrain(queue.DrainOptions{
+		Deadline: time.Now().Add(time.Duration(ms) * time.Millisecond),
+		Linger:   queue.DefaultDrainLinger,
+	})
 }

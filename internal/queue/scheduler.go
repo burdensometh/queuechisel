@@ -46,6 +46,7 @@ type Scheduler struct {
 	running  int
 	floor    int64
 	draining bool
+	drain    *DrainInfo
 	now      func() time.Time
 	record   func(string, time.Time, Job)
 }

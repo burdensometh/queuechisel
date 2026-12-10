@@ -15,6 +15,7 @@ import (
 	"queuechisel/internal/artifact"
 	"queuechisel/internal/node"
 	"queuechisel/internal/policy"
+	"queuechisel/internal/queue"
 )
 
 func main() {
@@ -28,11 +29,13 @@ func main() {
 
 func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: queuechisel serve|defaults|inspect|run|load|watch|compare")
+		return errors.New("usage: queuechisel serve|drain|defaults|inspect|run|load|watch|compare")
 	}
 	switch args[0] {
 	case "serve":
 		return serve(ctx, args[1:], out, errOut)
+	case "drain":
+		return drainNode(ctx, args[1:], out, errOut)
 	case "defaults":
 		if len(args) != 1 {
 			return errors.New("defaults does not take arguments")
@@ -79,6 +82,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) error {
 	f.Int64Var(&cfg.Quota, "artifact-bytes", cfg.Quota, "bytes reserved or published per process")
 	f.DurationVar(&cfg.Idle, "idle", cfg.Idle, "work connection inactivity timeout")
 	f.DurationVar(&cfg.Write, "write-timeout", cfg.Write, "work response write timeout")
+	f.DurationVar(&cfg.DrainDeadline, "drain", cfg.DrainDeadline, "on SIGINT/SIGTERM enter a deadline drain instead of immediate shutdown (0 disables)")
 	path := f.String("policy", "", "startup policy document")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -100,6 +104,25 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	select {
 	case <-ctx.Done():
+		if cfg.DrainDeadline > 0 {
+			// Graceful signal shutdown: arm the same deadline drain the
+			// operations API uses and let the orchestrator close the node
+			// after leases settle or the deadline expires.
+			_, drainErr := n.StartDrain(queue.DrainOptions{
+				Deadline: time.Now().Add(cfg.DrainDeadline),
+				Linger:   queue.DefaultDrainLinger,
+			})
+			if drainErr != nil {
+				return errors.Join(drainErr, closeNode(n))
+			}
+			waitCtx, cancel := context.WithTimeout(context.Background(), cfg.DrainDeadline+30*time.Second)
+			defer cancel()
+			select {
+			case <-n.Done():
+			case <-waitCtx.Done():
+				return errors.Join(waitCtx.Err(), closeNode(n))
+			}
+		}
 	case err = <-n.Errors():
 	}
 	return errors.Join(err, closeNode(n))

@@ -120,29 +120,51 @@ func (s *Scheduler) Cancel(key Key) (Transition, error) {
 	}
 }
 
+// Drain is the immediate shutdown drain. It closes admission, settles every
+// job still waiting for a lease as Canceled and cancels every active lease so
+// workers return and discard staged artifacts. When a deadline-bounded drain
+// is already armed, this escalates it: the deadline is effectively reached
+// now rather than waiting for the timer.
 func (s *Scheduler) Drain() []Transition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.draining {
-		return nil
-	}
 	s.draining = true
+	if s.drain == nil {
+		s.drain = &DrainInfo{Draining: true, Phase: DrainFinalizing, StartedAt: s.now()}
+	} else if s.drain.Phase == DrainGrace {
+		// Escalate an armed grace drain to its deadline action; a drain that
+		// already reached Complete must keep that terminal phase.
+		s.drain.Phase = DrainFinalizing
+	}
 	var canceled []Transition
 	for _, name := range s.names {
 		t := s.tenants[name]
+		if t == nil {
+			continue
+		}
 		for _, l := range t.lanes {
-			for head := l.waiting.Front(); head != nil; head = l.waiting.Front() {
+			for l.waiting.Len() > 0 {
+				head := l.waiting.Front()
 				item := head.Value.(*entry)
 				s.remove(t, l, item)
+				item.job.Reason = DrainReasonQueued
+				item.job.Error = DrainQueuedDetail
 				canceled = append(canceled, s.finish(item, Canceled))
 			}
 		}
 	}
 	for _, item := range s.active {
-		if item.job.State == Running {
-			item.job.State = Canceling
+		if item.job.State != Running {
+			continue
+		}
+		item.job.State = Canceling
+		item.job.Reason = DrainReasonDeadline
+		item.job.Error = DrainDeadlineDetail
+		if item.stop != nil {
 			item.stop()
 		}
+		s.emit("cancel_requested", s.now(), item.job)
+		s.drain.ForcedCanceled++
 	}
 	s.notify()
 	return canceled
