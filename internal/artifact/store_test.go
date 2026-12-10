@@ -61,3 +61,50 @@ func TestSealReadAndReleaseReservation(t *testing.T) {
 		t.Fatalf("retained %+v", usage)
 	}
 }
+
+func TestAbortedStageFreesSerialForRetry(t *testing.T) {
+	store, err := New(t.TempDir(), MinQuota)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	spec := work.Spec{Class: policy.Render, Units: 2, Effort: 256, Seed: 19}
+	const serial uint64 = 7
+
+	// First attempt stages the serial, then aborts after a transient failure.
+	first, err := store.Begin(serial, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Write(make([]byte, 128)); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Abort(); err != nil {
+		t.Fatal(err)
+	}
+	if usage := store.Usage(); usage.Pending != 0 || usage.Reserved != 0 || usage.Published != 0 {
+		t.Fatalf("abort did not release the staging: %+v", usage)
+	}
+	// The same serial must be reusable for the retry and able to publish.
+	second, err := store.Begin(serial, spec)
+	if err != nil {
+		t.Fatalf("retry could not reuse serial: %v", err)
+	}
+	payload := make([]byte, spec.PayloadLimit())
+	if _, err := second.Write(payload); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Seal(); err != nil {
+		t.Fatal(err)
+	}
+	record, err := second.Publish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, meta, err := store.Open(serial); err != nil || meta.SHA256 != record.SHA256 {
+		t.Fatalf("retry artifact not retrievable: %v", err)
+	}
+	if usage := store.Usage(); usage.Published != 1 || usage.Pending != 0 {
+		t.Fatalf("usage after retry publish: %+v", usage)
+	}
+}

@@ -14,6 +14,7 @@ const (
 	Queued    State = "queued"
 	Running   State = "running"
 	Canceling State = "canceling"
+	Retrying  State = "retrying"
 	Succeeded State = "succeeded"
 	Failed    State = "failed"
 	Canceled  State = "canceled"
@@ -22,6 +23,10 @@ const (
 func (s State) Terminal() bool {
 	return s == Succeeded || s == Failed || s == Canceled
 }
+
+// MaxRetries bounds how many times a transiently failing render job may be
+// re-queued under its original identifier after its initial attempt.
+const MaxRetries = 2
 
 type Key struct {
 	Tenant string `json:"tenant"`
@@ -42,12 +47,15 @@ type Job struct {
 	LeaseRevision    uint64        `json:"lease_revision,omitempty"`
 	Charge           int64         `json:"charge,omitempty"`
 	Worker           int           `json:"worker,omitempty"`
+	Attempts         int           `json:"attempts"`
+	Retries          int           `json:"retries,omitempty"`
 	Accepted         time.Time     `json:"accepted"`
 	Started          *time.Time    `json:"started,omitempty"`
 	Ended            *time.Time    `json:"ended,omitempty"`
 	Progress         work.Progress `json:"progress"`
 	Artifact         *Artifact     `json:"artifact,omitempty"`
 	Error            string        `json:"error,omitempty"`
+	LastError        string        `json:"last_error,omitempty"`
 }
 
 type Receipt struct {

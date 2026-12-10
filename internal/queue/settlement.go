@@ -2,6 +2,7 @@ package queue
 
 import (
 	"errors"
+	"queuechisel/internal/policy"
 	"queuechisel/internal/work"
 )
 
@@ -33,10 +34,23 @@ func (s *Scheduler) Finish(lease Lease, runError error, publish Publish) (Transi
 	if item == nil {
 		return Transition{}, errors.New("cannot finish a stale work lease")
 	}
+	canceled := item.job.State == Canceling || lease.Context.Err() != nil
+	switch {
+	case canceled:
+		s.release(item)
+		result := s.finish(item, Canceled)
+		s.notify()
+		return result, nil
+	case runError != nil && errors.Is(runError, work.ErrTransientInput) &&
+		item.job.Spec.Class == policy.Render && item.job.Retries < MaxRetries:
+		detail := runError.Error()
+		s.release(item)
+		s.requeue(item, detail)
+		s.notify()
+		return Transition{Job: copyJob(item.job), Changed: true}, nil
+	}
 	phase := Succeeded
 	switch {
-	case item.job.State == Canceling || lease.Context.Err() != nil:
-		phase = Canceled
 	case runError != nil:
 		phase = Failed
 		item.job.Error = runError.Error()
@@ -59,6 +73,26 @@ func (s *Scheduler) Finish(lease Lease, runError error, publish Publish) (Transi
 	result := s.finish(item, phase)
 	s.notify()
 	return result, nil
+}
+
+// requeue returns a transiently failed job to the end of its waiting lane
+// without a terminal state, publication or serial change. Its execution slot
+// was already released, so other tenants keep running while it waits.
+func (s *Scheduler) requeue(item *entry, detail string) {
+	item.job.Retries++
+	item.job.State = Retrying
+	item.job.LastError = detail
+	item.job.Worker = 0
+	item.job.LeaseRevision = 0
+	item.job.Progress = work.Progress{}
+	now := s.now()
+	item.job.Ended = &now
+	s.emit("retry", now, item.job)
+	item.job.Started = nil
+	item.job.Ended = nil
+	t := s.tenants[item.job.Tenant]
+	l := t.lanes[item.job.Spec.Class]
+	s.enqueue(t, l, item)
 }
 
 func (s *Scheduler) release(item *entry) {
@@ -103,7 +137,7 @@ func (s *Scheduler) Cancel(key Key) (Transition, error) {
 		return Transition{}, &Failure{Code: "job_missing", Detail: "job is unknown or its receipt expired"}
 	}
 	switch item.job.State {
-	case Queued:
+	case Queued, Retrying:
 		t := s.tenants[key.Tenant]
 		s.remove(t, t.lanes[item.job.Spec.Class], item)
 		result := s.finish(item, Canceled)

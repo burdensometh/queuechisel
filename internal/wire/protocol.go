@@ -144,7 +144,7 @@ func invalidRequest(detail string) error {
 
 func validState(state queue.State) bool {
 	switch state {
-	case "", queue.Queued, queue.Running, queue.Canceling, queue.Succeeded, queue.Failed, queue.Canceled:
+	case "", queue.Queued, queue.Running, queue.Canceling, queue.Retrying, queue.Succeeded, queue.Failed, queue.Canceled:
 		return true
 	default:
 		return false

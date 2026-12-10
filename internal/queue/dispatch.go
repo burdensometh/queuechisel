@@ -3,6 +3,7 @@ package queue
 import (
 	"context"
 	"queuechisel/internal/policy"
+	"queuechisel/internal/work"
 )
 
 const strideScale int64 = 1024
@@ -103,6 +104,10 @@ func (s *Scheduler) grant(ctx context.Context, worker int, best choice) Lease {
 	item.job.Started = &now
 	item.job.Worker = worker
 	item.job.LeaseRevision = s.revision
+	item.job.Attempts++
+	item.job.Progress = work.Progress{}
+	item.job.Error = ""
+	item.job.Ended = nil
 	leaseCtx, stop := context.WithCancel(ctx)
 	item.stop = stop
 	s.active[item.job.Serial] = item

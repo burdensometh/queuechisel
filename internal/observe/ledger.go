@@ -222,6 +222,11 @@ func (c *Counts) apply(kind string, at time.Time, job queue.Job) {
 	case "started":
 		c.Started++
 		c.QueueWait.Add(at.Sub(job.Accepted))
+	case "retry":
+		// A re-queued attempt is not terminal: only account the time it ran.
+		if job.Started != nil {
+			c.RunTime.Add(at.Sub(*job.Started))
+		}
 	case "finished":
 		switch job.State {
 		case queue.Succeeded:

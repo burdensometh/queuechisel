@@ -3,9 +3,13 @@ package work
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 )
+
+// ErrTransientInput marks a render input read failure that may succeed on retry.
+var ErrTransientInput = errors.New("transient render input read failure")
 
 func (e Executor) runRender(ctx context.Context, spec Spec, output io.Writer, report Reporter) error {
 	n := spec.Effort
@@ -22,7 +26,7 @@ func (e Executor) runRender(ctx context.Context, spec Spec, output io.Writer, re
 			if err == nil {
 				err = io.ErrUnexpectedEOF
 			}
-			return fmt.Errorf("read render input unit %d: %w", unit, err)
+			return fmt.Errorf("read render input unit %d: %w: %w", unit, ErrTransientInput, err)
 		}
 		if err := mask(ctx, block, spec.Seed, uint64(unit)); err != nil {
 			return err

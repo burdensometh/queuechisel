@@ -40,6 +40,10 @@ type Node struct {
 	stopErr  error
 	ctx      context.Context
 	cancel   context.CancelFunc
+	// attemptGate, when non-nil, is consulted before each lease execution. It is
+	// nil in production; tests use it to hold requeued attempts until a
+	// simulated input outage has recovered.
+	attemptGate func()
 }
 
 type Startup struct {

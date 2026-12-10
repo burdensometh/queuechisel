@@ -55,6 +55,9 @@ func (n *Node) OpenArtifact(key queue.Key) (*os.File, artifact.Recorded, error) 
 func (n *Node) worker(id int) {
 	defer n.workers.Done()
 	for {
+		if n.attemptGate != nil {
+			n.attemptGate()
+		}
 		lease, ok := n.queue.Take(n.ctx, id)
 		if !ok {
 			return
@@ -69,14 +72,27 @@ func (n *Node) execute(lease queue.Lease) {
 		n.finish(lease, err, nil)
 		return
 	}
-	defer func() {
+	aborted := false
+	abortStage := func() {
+		if aborted {
+			return
+		}
+		aborted = true
 		if err := stage.Abort(); err != nil {
 			n.artifactEvent(lease.Key, lease.Serial, "artifact_discard_failed", err)
 		}
-	}()
+	}
+	defer abortStage()
 	runErr := n.engine.Run(lease.Context, lease.Spec, stage, func(progress work.Progress) {
 		n.queue.Progress(lease, progress)
 	})
+	if runErr != nil && errors.Is(runErr, work.ErrTransientInput) {
+		// The partial staging must never become a result and the serial must
+		// be free before the scheduler hands the job out for another attempt.
+		abortStage()
+		n.finish(lease, publicError(runErr), nil)
+		return
+	}
 	if runErr == nil {
 		runErr = stage.Seal()
 	}
