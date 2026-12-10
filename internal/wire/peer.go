@@ -104,6 +104,18 @@ func (p *peer) dispatch(ctx context.Context, r Request) (any, error) {
 	switch r.Op {
 	case "ping":
 		return p.api.Pong(p.id), nil
+	case "input_status":
+		return p.api.InputView(), nil
+	case "input":
+		if r.Path == "" {
+			return p.api.InputView(), nil
+		}
+		return p.api.ReplaceInput(ReplaceInputCommand{Path: r.Path, ExpectedGeneration: r.ExpectedGeneration})
+	case "replace_input":
+		if r.Path == "" {
+			return nil, invalidRequest("path is required")
+		}
+		return p.api.ReplaceInput(ReplaceInputCommand{Path: r.Path, ExpectedGeneration: r.ExpectedGeneration})
 	case "list":
 		if (r.Class != "" && !r.Class.Valid()) || !validState(r.State) || r.Limit < 0 || r.Limit > 128 {
 			return nil, invalidRequest("invalid job list filter")

@@ -28,7 +28,7 @@ func main() {
 
 func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("usage: queuechisel serve|defaults|inspect|run|load|watch|compare")
+		return errors.New("usage: queuechisel serve|defaults|inspect|run|load|watch|compare|input")
 	}
 	switch args[0] {
 	case "serve":
@@ -51,6 +51,8 @@ func run(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return watchNode(ctx, args[1:], out, errOut)
 	case "compare":
 		return compareSpans(args[1:], out, errOut)
+	case "input", "replace-input", "render-input", "switch-input":
+		return inputCommand(ctx, args[1:], out, errOut)
 	default:
 		return fmt.Errorf("unknown command %q", args[0])
 	}
@@ -79,6 +81,7 @@ func serve(ctx context.Context, args []string, out, errOut io.Writer) error {
 	f.Int64Var(&cfg.Quota, "artifact-bytes", cfg.Quota, "bytes reserved or published per process")
 	f.DurationVar(&cfg.Idle, "idle", cfg.Idle, "work connection inactivity timeout")
 	f.DurationVar(&cfg.Write, "write-timeout", cfg.Write, "work response write timeout")
+	f.StringVar(&cfg.RenderInput, "render-input", "", "prepared render input file installed as generation 1")
 	path := f.String("policy", "", "startup policy document")
 	if err := f.Parse(args); err != nil {
 		return err

@@ -64,7 +64,7 @@ func (n *Node) worker(id int) {
 }
 
 func (n *Node) execute(lease queue.Lease) {
-	stage, err := n.store.Begin(lease.Serial, lease.Spec)
+	stage, err := n.store.BeginPinned(lease.Serial, lease.Spec, lease.Input)
 	if err != nil {
 		n.finish(lease, err, nil)
 		return
@@ -74,7 +74,13 @@ func (n *Node) execute(lease queue.Lease) {
 			n.artifactEvent(lease.Key, lease.Serial, "artifact_discard_failed", err)
 		}
 	}()
-	runErr := n.engine.Run(lease.Context, lease.Spec, stage, func(progress work.Progress) {
+	source, err := n.store.ResolveInput(lease.Input)
+	if err != nil {
+		n.finish(lease, err, nil)
+		return
+	}
+	engine := n.engine.WithSource(source)
+	runErr := engine.Run(lease.Context, lease.Spec, stage, func(progress work.Progress) {
 		n.queue.Progress(lease, progress)
 	})
 	if runErr == nil {
@@ -82,7 +88,17 @@ func (n *Node) execute(lease queue.Lease) {
 	}
 	n.finish(lease, runErr, func() (queue.Artifact, error) {
 		record, err := stage.Publish()
-		return queue.Artifact{Size: record.Size, SHA256: record.SHA256}, err
+		if err != nil {
+			return queue.Artifact{}, err
+		}
+		artifact := queue.Artifact{Size: record.Size, SHA256: record.SHA256}
+		if lease.Input != nil {
+			identity := *lease.Input
+			artifact.Input = &identity
+			artifact.InputGeneration = identity.Generation
+			artifact.InputSHA256 = identity.SHA256
+		}
+		return artifact, nil
 	})
 }
 

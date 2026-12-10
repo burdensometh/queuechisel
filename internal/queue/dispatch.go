@@ -109,7 +109,7 @@ func (s *Scheduler) grant(ctx context.Context, worker int, best choice) Lease {
 	s.emit("started", now, item.job)
 	return Lease{
 		Key: item.job.Key, Serial: item.job.Serial, Worker: worker,
-		Spec: item.job.Spec, Revision: s.revision, Context: leaseCtx,
+		Spec: item.job.Spec, Revision: s.revision, Input: item.job.Input, Context: leaseCtx,
 	}
 }
 

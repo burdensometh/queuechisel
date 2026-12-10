@@ -24,16 +24,18 @@ const (
 )
 
 type Request struct {
-	Seq    uint64       `json:"seq"`
-	Op     string       `json:"op"`
-	Tenant string       `json:"tenant,omitempty"`
-	ID     string       `json:"id,omitempty"`
-	Work   *work.Spec   `json:"work,omitempty"`
-	WaitMS int          `json:"wait_ms,omitempty"`
-	After  uint64       `json:"after,omitempty"`
-	Limit  int          `json:"limit,omitempty"`
-	Class  policy.Class `json:"class,omitempty"`
-	State  queue.State  `json:"state,omitempty"`
+	Seq                uint64       `json:"seq"`
+	Op                 string       `json:"op"`
+	Tenant             string       `json:"tenant,omitempty"`
+	ID                 string       `json:"id,omitempty"`
+	Work               *work.Spec   `json:"work,omitempty"`
+	WaitMS             int          `json:"wait_ms,omitempty"`
+	After              uint64       `json:"after,omitempty"`
+	Limit              int          `json:"limit,omitempty"`
+	Class              policy.Class `json:"class,omitempty"`
+	State              queue.State  `json:"state,omitempty"`
+	Path               string       `json:"path,omitempty"`
+	ExpectedGeneration uint64       `json:"expected_generation,omitempty"`
 }
 
 type Response struct {
@@ -71,6 +73,8 @@ type JobAPI interface {
 	Cancel(queue.Key) (queue.Job, error)
 	List(string, policy.Class, queue.State, uint64, int) queue.Page
 	Await(context.Context, queue.Key) (queue.Job, error)
+	InputView() InputView
+	ReplaceInput(ReplaceInputCommand) (InputView, error)
 }
 
 type SessionLog interface {

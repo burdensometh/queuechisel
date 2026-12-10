@@ -24,6 +24,13 @@ func New(source Source) Executor {
 	return Executor{source: source}
 }
 
+// WithSource returns an executor that reads render windows from source instead
+// of the default source. The node uses this to run each job against the
+// generation pinned at acceptance.
+func (e Executor) WithSource(source Source) Executor {
+	return Executor{source: source}
+}
+
 func (e Executor) Run(ctx context.Context, spec Spec, output io.Writer, report Reporter) error {
 	if err := spec.Validate(); err != nil {
 		return err

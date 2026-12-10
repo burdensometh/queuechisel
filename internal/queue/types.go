@@ -29,8 +29,14 @@ type Key struct {
 }
 
 type Artifact struct {
-	Size   int64  `json:"size"`
-	SHA256 string `json:"sha256"`
+	Size   int64               `json:"size"`
+	SHA256 string              `json:"sha256"`
+	Input  *work.InputIdentity `json:"input,omitempty"`
+
+	// Flat aliases of the pinned input identity for consumers that look up
+	// the generation and digest as direct receipt fields.
+	InputGeneration uint64 `json:"input_generation,omitempty"`
+	InputSHA256     string `json:"input_sha256,omitempty"`
 }
 
 type Job struct {
@@ -48,6 +54,31 @@ type Job struct {
 	Progress         work.Progress `json:"progress"`
 	Artifact         *Artifact     `json:"artifact,omitempty"`
 	Error            string        `json:"error,omitempty"`
+
+	// Input is the render-input generation pinned when the job was accepted.
+	// It is nil for non-render classes. The flat fields duplicate the same
+	// identity under conventional receipt keys.
+	Input           *work.InputIdentity `json:"input,omitempty"`
+	RenderInput     *work.InputIdentity `json:"render_input,omitempty"`
+	InputGeneration uint64              `json:"input_generation,omitempty"`
+	InputRevision   uint64              `json:"input_revision,omitempty"`
+	InputSHA256     string              `json:"input_sha256,omitempty"`
+	InputSize       int64               `json:"input_size,omitempty"`
+}
+
+// PinInput records the render-input generation bound to this acceptance.
+func (j *Job) PinInput(id work.InputIdentity) {
+	j.Input = &id
+	j.RenderInput = &id
+	j.InputGeneration = id.Generation
+	j.InputRevision = id.Generation
+	j.InputSHA256 = id.SHA256
+	j.InputSize = id.Size
+}
+
+// PinnedInput returns the accepted input identity, if any.
+func (j Job) PinnedInput() *work.InputIdentity {
+	return j.Input
 }
 
 type Receipt struct {
@@ -61,6 +92,7 @@ type Lease struct {
 	Worker   int
 	Spec     work.Spec
 	Revision uint64
+	Input    *work.InputIdentity
 	Context  context.Context
 }
 

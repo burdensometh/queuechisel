@@ -22,16 +22,18 @@ type Stage struct {
 	full      hash.Hash
 	payload   hash.Hash
 	record    Recorded
+	input     *work.InputIdentity
 	sealed    bool
 	closed    bool
 	committed bool
 }
 
-func newStage(store *Store, serial uint64, spec work.Spec, file *os.File) (*Stage, error) {
+func newStage(store *Store, serial uint64, spec work.Spec, file *os.File, input *work.InputIdentity) (*Stage, error) {
 	size := spec.PayloadLimit()
 	stage := &Stage{
 		store: store, file: file, serial: serial, limit: size,
 		capacity: size + headerSize + trailerSize, full: sha256.New(), payload: sha256.New(),
+		input: input,
 	}
 	header := encode(serial, spec)
 	if _, err := stage.append(header[:]); err != nil {
@@ -89,6 +91,10 @@ func (s *Stage) Seal() error {
 		return err
 	}
 	s.record = Recorded{Size: s.capacity, SHA256: hex.EncodeToString(s.full.Sum(nil))}
+	if s.input != nil {
+		identity := *s.input
+		s.record.Input = &identity
+	}
 	s.sealed = true
 	return nil
 }

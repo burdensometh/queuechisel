@@ -62,7 +62,12 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("listen for operations: %w", err), tcp.Close())
 	}
-	store, err := artifact.New(cfg.Data, cfg.Quota)
+	var store *artifact.Store
+	if cfg.RenderInput != "" {
+		store, err = artifact.NewWithRenderInput(cfg.Data, cfg.Quota, cfg.RenderInput)
+	} else {
+		store, err = artifact.New(cfg.Data, cfg.Quota)
+	}
 	if err != nil {
 		return nil, errors.Join(err, tcp.Close(), httpListener.Close())
 	}
@@ -71,6 +76,7 @@ func Start(cfg Config) (*Node, error) {
 	if err != nil {
 		return nil, errors.Join(err, tcp.Close(), httpListener.Close(), store.Close())
 	}
+	scheduler.SetInputIdentityProvider(store.CurrentInputIdentity)
 	var id [12]byte
 	if _, err := rand.Read(id[:]); err != nil {
 		return nil, errors.Join(err, tcp.Close(), httpListener.Close(), store.Close())
@@ -78,8 +84,9 @@ func Start(cfg Config) (*Node, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	n := &Node{
 		instance: hex.EncodeToString(id[:]), pid: os.Getpid(), ctx: ctx, cancel: cancel,
-		listener: wire.BoundOperations(httpListener, 32), store: store, queue: scheduler, ledger: ledger, engine: work.New(store.Input()),
-		done: make(chan struct{}), failures: make(chan error, 2),
+		listener: wire.BoundOperations(httpListener, 32), store: store, queue: scheduler, ledger: ledger,
+		engine: work.New(store.Input()),
+		done:   make(chan struct{}), failures: make(chan error, 2),
 	}
 	n.tcp = wire.NewTCP(tcp, n, ledger, wire.Settings{Sessions: cfg.Sessions, Idle: cfg.Idle, Write: cfg.Write})
 	n.http = &http.Server{
@@ -155,7 +162,13 @@ func (n *Node) shutdown() {
 }
 
 func (n *Node) Health() wire.Health {
-	return wire.Health{Instance: n.instance, PID: n.pid, Ready: n.ready.Load(), Revision: n.queue.Version()}
+	current := n.store.CurrentInputIdentity()
+	health := wire.Health{Instance: n.instance, PID: n.pid, Ready: n.ready.Load(), Revision: n.queue.Version()}
+	if current.Generation != 0 {
+		identity := current
+		health.Input = &identity
+	}
+	return health
 }
 
 func (n *Node) Hello(id uint64, tenant string) (wire.Hello, error) {

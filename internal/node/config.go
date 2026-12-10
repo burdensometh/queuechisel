@@ -14,15 +14,16 @@ import (
 )
 
 type Config struct {
-	TCP      string
-	HTTP     string
-	Data     string
-	Quota    int64
-	Events   int
-	Sessions int
-	Idle     time.Duration
-	Write    time.Duration
-	Policy   policy.Config
+	TCP         string
+	HTTP        string
+	Data        string
+	Quota       int64
+	Events      int
+	Sessions    int
+	Idle        time.Duration
+	Write       time.Duration
+	Policy      policy.Config
+	RenderInput string
 }
 
 func Defaults() Config {

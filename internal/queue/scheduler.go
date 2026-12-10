@@ -48,6 +48,18 @@ type Scheduler struct {
 	draining bool
 	now      func() time.Time
 	record   func(string, time.Time, Job)
+	// inputIdentity returns the currently installed render-input generation.
+	// It is sampled once when a render job is accepted so the job is pinned to
+	// that generation for its whole life, including while queued.
+	inputIdentity func() work.InputIdentity
+}
+
+// SetInputIdentityProvider binds the render-input generation source. It is
+// installed before the node starts accepting work.
+func (s *Scheduler) SetInputIdentityProvider(current func() work.InputIdentity) {
+	s.mu.Lock()
+	s.inputIdentity = current
+	s.mu.Unlock()
 }
 
 func New(cfg policy.Config, now func() time.Time, record func(string, time.Time, Job)) (*Scheduler, error) {
@@ -160,10 +172,14 @@ func (s *Scheduler) Submit(key Key, spec work.Spec) (Receipt, error) {
 		return Receipt{}, err
 	}
 	s.serial++
-	item := &entry{job: Job{
+	job := Job{
 		Key: key, Spec: spec, Serial: s.serial, State: Queued,
 		Accepted: s.now(), AcceptedRevision: s.revision,
-	}}
+	}
+	if spec.Class == policy.Render && s.inputIdentity != nil {
+		job.PinInput(s.inputIdentity())
+	}
+	item := &entry{job: job}
 	s.enqueue(t, l, item)
 	s.records[key] = item
 	s.emit("accepted", item.job.Accepted, item.job)
@@ -280,7 +296,19 @@ func copyJob(job Job) Job {
 	}
 	if job.Artifact != nil {
 		artifact := *job.Artifact
+		if job.Artifact.Input != nil {
+			input := *job.Artifact.Input
+			artifact.Input = &input
+		}
 		job.Artifact = &artifact
+	}
+	if job.Input != nil {
+		input := *job.Input
+		job.Input = &input
+	}
+	if job.RenderInput != nil {
+		input := *job.RenderInput
+		job.RenderInput = &input
 	}
 	return job
 }

@@ -8,19 +8,20 @@ import (
 )
 
 type Event struct {
-	Sequence      uint64       `json:"sequence"`
-	Time          time.Time    `json:"time"`
-	Kind          string       `json:"kind"`
-	Tenant        string       `json:"tenant,omitempty"`
-	Class         policy.Class `json:"class,omitempty"`
-	Serial        uint64       `json:"serial,omitempty"`
-	JobID         string       `json:"job_id,omitempty"`
-	State         queue.State  `json:"state,omitempty"`
-	LeaseRevision uint64       `json:"lease_revision,omitempty"`
-	Version       uint64       `json:"version,omitempty"`
-	Session       uint64       `json:"session,omitempty"`
-	Units         int          `json:"units,omitempty"`
-	Message       string       `json:"message,omitempty"`
+	Sequence        uint64       `json:"sequence"`
+	Time            time.Time    `json:"time"`
+	Kind            string       `json:"kind"`
+	Tenant          string       `json:"tenant,omitempty"`
+	Class           policy.Class `json:"class,omitempty"`
+	Serial          uint64       `json:"serial,omitempty"`
+	JobID           string       `json:"job_id,omitempty"`
+	State           queue.State  `json:"state,omitempty"`
+	LeaseRevision   uint64       `json:"lease_revision,omitempty"`
+	Version         uint64       `json:"version,omitempty"`
+	Session         uint64       `json:"session,omitempty"`
+	Units           int          `json:"units,omitempty"`
+	InputGeneration uint64       `json:"input_generation,omitempty"`
+	Message         string       `json:"message,omitempty"`
 }
 
 type ring struct {
